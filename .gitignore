@@ -1,0 +1,7 @@
+/build/
+/camera-bridge/vendor/*
+!/camera-bridge/vendor/README.md
+!/camera-bridge/vendor/edsdk/
+!/camera-bridge/vendor/edsdk/README.md
+*.dSYM/
+*.DS_Store

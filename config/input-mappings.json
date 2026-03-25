@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "mappings": [
+    {
+      "input": "KEY_SPACE",
+      "action": "CAPTURE",
+      "source": "keyboard"
+    },
+    {
+      "input": "KEY_ENTER",
+      "action": "FOCUS",
+      "source": "keyboard"
+    },
+    {
+      "input": "HID_BUTTON_1",
+      "action": "CAPTURE",
+      "source": "generic-hid"
+    },
+    {
+      "input": "FLIPPER_OK",
+      "action": "CAPTURE",
+      "source": "flipper-zero"
+    }
+  ]
+}

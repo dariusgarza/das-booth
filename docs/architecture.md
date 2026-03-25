@@ -1,0 +1,96 @@
+# Architecture
+
+## Intended System Shape
+
+```text
+Input Device
+  -> Host input layer
+  -> Action mapper
+  -> camera-bridge
+  -> Canon EDSDK
+  -> Canon M50 over USB
+```
+
+Later, the `web-ui` will sit beside the input layer and talk to `camera-bridge` through a local API.
+
+```text
+                  +--------------------+
+Input devices --->| Host input layer   |
+                  +--------------------+
+                            |
+                            v
+                  +--------------------+
+                  | Action mapper      |
+                  +--------------------+
+                     |            |
+                     v            v
+           +----------------+   +----------------+
+           | camera-bridge  |   | web-ui         |
+           +----------------+   +----------------+
+                     |
+                     v
+                Canon EDSDK
+                     |
+                     v
+                 Canon M50
+```
+
+## Layer Responsibilities
+
+### `camera-bridge`
+
+Native bridge responsible for:
+- initializing and terminating EDSDK
+- enumerating connected cameras
+- opening a camera session
+- starting live view
+- autofocus and capture commands
+- reading and setting supported camera properties
+- exposing a narrow local API in later phases
+
+The bridge is the source of truth for camera state. UI code does not link to Canon SDK directly.
+
+### `web-ui`
+
+Deferred until Phase 3. It will be responsible for:
+- showing bridge connection state
+- preview display
+- focus and capture controls
+- input mapping management
+- status for latest capture
+
+### Host input layer
+
+This sits on the host machine and converts physical device events into normalized input names. That means the mapping layer cares about events like `KEY_SPACE` or `HID_BUTTON_1`, not whether the source was a keyboard, BLE remote, or Flipper Zero.
+
+## Why The Split Matters
+
+- Browsers cannot directly use Canon EDSDK over USB.
+- HID support differs between browser and native runtimes.
+- Live preview and still capture reliability depend on owning the camera pipeline in the native layer first.
+
+## Phase 1 Runtime
+
+Phase 1 intentionally keeps runtime scope small:
+
+1. start native bridge process
+2. initialize EDSDK
+3. enumerate connected cameras
+4. print `connected` or `disconnected`
+5. print discovered camera metadata when available
+
+No persistent service is required yet.
+
+## Future Local API Shape
+
+This is a placeholder contract for Phase 2, not an implemented API:
+
+- `GET /health`
+- `GET /camera`
+- `POST /camera/focus`
+- `POST /camera/capture`
+- `POST /camera/live-view/start`
+- `POST /camera/live-view/stop`
+- `GET /camera/last-capture`
+
+This API should stay narrow and boring.
