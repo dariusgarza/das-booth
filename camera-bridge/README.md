@@ -37,6 +37,27 @@ cmake -S . -B build \
 ./build/camera-bridge/camera-bridge
 ```
 
+## macOS App Host
+
+The CLI probe is useful for diagnostics, but on this Mac the working discovery path is a signed macOS app host.
+
+Current practical path:
+
+1. Build `camera_bridge_app` in Xcode
+2. Re-sign the built app without sandbox entitlements
+3. Run the app-host probe
+
+Example run command:
+
+```bash
+./build-xcode/camera-bridge/Debug/camera-bridge-app.app/Contents/MacOS/camera-bridge-app --watch 10
+```
+
+Current known macOS behavior:
+- CLI host: initializes EDSDK but may return zero cameras
+- signed sandboxed app host: crashes inside `EdsInitializeSDK()`
+- signed non-sandbox app host: successfully detects `Canon EOS M50`
+
 ## Expected Output
 
 Possible healthy outputs:
@@ -55,8 +76,18 @@ camera status: connected
 [0] Canon EOS M50 (usb:...)
 ```
 
+or from the macOS app host:
+
+```text
+camera-bridge-app: initializing Canon EDSDK
+camera status: connected
+detected 1 camera(s)
+[0] Canon EOS M50 (0, subtype=1)
+```
+
 ## Source Layout
 
 - [src/main.cpp](/Users/goose/Documents/Playground/das_booth/camera-bridge/src/main.cpp)
+- [src/main_macos.mm](/Users/goose/Documents/Playground/das_booth/camera-bridge/src/main_macos.mm)
 - [src/edsdk_bridge.cpp](/Users/goose/Documents/Playground/das_booth/camera-bridge/src/edsdk_bridge.cpp)
 - [include/edsdk_bridge.hpp](/Users/goose/Documents/Playground/das_booth/camera-bridge/include/edsdk_bridge.hpp)

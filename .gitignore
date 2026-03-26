@@ -1,4 +1,5 @@
 /build/
+/build-xcode/
 /.tmp/
 /camera-bridge/vendor/*
 !/camera-bridge/vendor/README.md

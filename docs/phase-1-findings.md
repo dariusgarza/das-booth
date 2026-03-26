@@ -32,41 +32,69 @@ The bridge successfully executes:
 - `EdsSetCameraAddedHandler(...)`
 - `EdsGetCameraList(...)`
 
-## Current Blocker
+## Canon Control Test Outcome
 
-Although USB detection works and EDSDK initializes, Canon EDSDK still returns an empty camera list:
+Canon EOS Utility 3 successfully detected and controlled the connected EOS M50 on this Mac.
+
+That proved:
+- the camera body is supported and healthy
+- the direct USB path is good
+- Canon’s own macOS control stack works on this machine
+
+## App Host Findings
+
+Three different host shapes were tested on macOS:
+
+### 1. CLI bridge
+
+The plain terminal probe initializes EDSDK but usually returns an empty camera list:
 
 ```text
 [diag] EdsGetCameraList: attempt N acquired camera list
 [diag] EdsGetChildCount: attempt N camera list count = 0
 ```
 
-This remained true across:
-- direct USB connection
-- camera power cycling
-- camera reconnect while bridge watch mode was active
-- Wi-Fi/Bluetooth disabled on the camera
-- multiple run-loop delays and repeated enumeration attempts
+### 2. Signed sandboxed app host
+
+A properly signed macOS app bundle with `com.apple.security.device.usb` was built.
+
+Result:
+- the app launched
+- `EdsInitializeSDK()` crashed inside Canon’s framework (`CMacIOManager::OpenSelf()`)
+
+So a sandboxed app host is currently not the working path for this machine/project.
+
+### 3. Signed non-sandbox app host
+
+A signed macOS app bundle was then re-signed without sandbox entitlements.
+
+Result:
+- `EdsInitializeSDK()` succeeded
+- the bridge detected the actual camera
+
+Observed output:
+
+```text
+camera-bridge-app: initializing Canon EDSDK
+camera-bridge-app: watching for camera for 10 second(s)
+camera status: connected
+detected 1 camera(s)
+[diag] EdsGetCameraList: attempt 3 acquired camera list
+[diag] EdsGetChildCount: attempt 3 camera list count = 1
+[diag] EdsGetDeviceInfo: camera[0] Canon EOS M50 via 0
+[0] Canon EOS M50 (0, subtype=1)
+```
 
 ## Interpretation
 
-The current failure is no longer a simple repo/build/cable problem.
+The working discovery path on this machine is now clear:
 
-The remaining possibilities are:
-- a camera-side state or setting still preventing EDSDK enumeration
-- a Canon/macOS environment issue specific to this machine
-- a difference between our minimal bridge environment and Canon’s sample app/runtime assumptions
+- Canon EDSDK needs more than the bare CLI host used at first
+- a real signed macOS app host changes discovery behavior materially
+- on this setup, app sandboxing currently causes Canon SDK initialization to crash
+- a signed non-sandbox macOS app host can enumerate the EOS M50 successfully
 
-## Recommended Next Control Test
-
-Run a Canon-owned control path to determine whether the blocker is outside our bridge:
-
-1. Test Canon EOS Utility on the same Mac with the same camera/cable path
-2. Or install full Xcode and build Canon’s provided Swift sample app from the SDK package
-
-Interpretation:
-- if Canon’s own app/sample also fails to see the camera, the blocker is outside our bridge
-- if Canon’s own app/sample works, our bridge still needs to match Canon’s runtime assumptions more closely
+This is enough to treat Phase 1 camera enumeration as proven on the local machine.
 
 ## Bridge Improvements Added During Investigation
 
@@ -77,5 +105,6 @@ The bridge now includes:
 - repeated camera-list polling
 - camera-added callback registration
 - `--watch <seconds>` mode for reconnect testing
+- a Cocoa app-host entrypoint for macOS in addition to the CLI probe
 
-These changes are useful even if the next step proves the blocker is outside the bridge.
+These changes are useful for Phase 2 because the app-host shape is now the most promising base for live view, autofocus, and still capture work.

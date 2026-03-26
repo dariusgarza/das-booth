@@ -5,6 +5,11 @@ project(camera_bridge LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+option(CAMERA_BRIDGE_ENABLE_APP_SANDBOX "Enable macOS app sandbox entitlements for the app host" OFF)
+
+if(APPLE)
+  enable_language(OBJCXX)
+endif()
 
 set(EDSDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/vendor/edsdk" CACHE PATH "Canon EDSDK root directory")
 set(EDSDK_INCLUDE_DIR "${EDSDK_ROOT}/include" CACHE PATH "Canon EDSDK include directory")
@@ -53,3 +58,70 @@ if(APPLE)
 endif()
 
 target_link_libraries(camera_bridge_cli PRIVATE canon_edsdk)
+
+if(APPLE)
+  add_executable(camera_bridge_app MACOSX_BUNDLE
+    src/main_macos.mm
+    src/edsdk_bridge.cpp
+  )
+
+  set_target_properties(camera_bridge_app PROPERTIES
+    OUTPUT_NAME "camera-bridge-app"
+    MACOSX_BUNDLE_BUNDLE_NAME "Camera Bridge"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "io.dasbooth.camera-bridge"
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist"
+  )
+
+  if(CMAKE_GENERATOR STREQUAL "Xcode")
+    set_target_properties(camera_bridge_app PROPERTIES
+      XCODE_ATTRIBUTE_CODE_SIGN_STYLE "Automatic"
+      XCODE_ATTRIBUTE_DEVELOPMENT_TEAM "AG27C66U9G"
+      XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY "Apple Development"
+      XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "io.dasbooth.camera-bridge"
+      XCODE_ATTRIBUTE_ENABLE_HARDENED_RUNTIME "NO"
+    )
+
+    if(CAMERA_BRIDGE_ENABLE_APP_SANDBOX)
+      set_target_properties(camera_bridge_app PROPERTIES
+        XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS "${CMAKE_CURRENT_SOURCE_DIR}/macos/CameraBridge.entitlements"
+        XCODE_ATTRIBUTE_ENABLE_APP_SANDBOX "YES"
+      )
+    else()
+      set_target_properties(camera_bridge_app PROPERTIES
+        XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS ""
+        XCODE_ATTRIBUTE_ENABLE_APP_SANDBOX "NO"
+      )
+    endif()
+  endif()
+
+  target_include_directories(camera_bridge_app
+    PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/include"
+      "${EDSDK_INCLUDE_DIR}"
+  )
+
+  target_compile_definitions(camera_bridge_app PRIVATE __MACOS__)
+  target_link_libraries(camera_bridge_app PRIVATE canon_edsdk "-framework AppKit" "-framework CoreFoundation")
+
+  add_custom_command(TARGET camera_bridge_app POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy
+      "${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist"
+      "$<TARGET_BUNDLE_CONTENT_DIR:camera_bridge_app>/Info.plist"
+    COMMENT "Copying explicit Info.plist into camera-bridge-app bundle"
+    VERBATIM
+  )
+
+  if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
+    find_program(CODESIGN_EXECUTABLE codesign REQUIRED)
+    add_custom_command(TARGET camera_bridge_app POST_BUILD
+      COMMAND "${CODESIGN_EXECUTABLE}"
+        --force
+        --deep
+        --sign -
+        --entitlements "${CMAKE_CURRENT_SOURCE_DIR}/macos/CameraBridge.entitlements"
+        "$<TARGET_BUNDLE_DIR:camera_bridge_app>"
+      COMMENT "Ad-hoc signing camera-bridge-app with USB entitlement"
+      VERBATIM
+    )
+  endif()
+endif()
