@@ -1,7 +1,11 @@
 /build/
+/.tmp/
 /camera-bridge/vendor/*
 !/camera-bridge/vendor/README.md
 !/camera-bridge/vendor/edsdk/
+/camera-bridge/vendor/edsdk/*
 !/camera-bridge/vendor/edsdk/README.md
+EDSDK_v*_Macintosh/
+EDSDK_v*_Macintosh.zip
 *.dSYM/
 *.DS_Store

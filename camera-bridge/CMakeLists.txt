@@ -47,4 +47,9 @@ target_include_directories(camera_bridge_cli
     "${EDSDK_INCLUDE_DIR}"
 )
 
+if(APPLE)
+  target_compile_definitions(camera_bridge_cli PRIVATE __MACOS__)
+  target_link_libraries(camera_bridge_cli PRIVATE "-framework CoreFoundation")
+endif()
+
 target_link_libraries(camera_bridge_cli PRIVATE canon_edsdk)
