@@ -2,7 +2,7 @@
 
 ## Reality Check
 
-Canon EDSDK is required for the Canon M50 USB control path described in this repo. The SDK is proprietary and cannot be committed here. Phase 1 therefore ships build wiring and native bridge code, but not the SDK itself.
+Canon EDSDK is required for the Canon M50 USB control path described in this repo. The SDK is proprietary and cannot be committed here. The repo therefore ships build wiring and native bridge code, but not the SDK itself.
 
 ## Expected Local SDK Layout
 
@@ -57,15 +57,22 @@ cmake -S . -B build \
 
 - Only one process should own the camera session. Close Canon EOS Utility or any other tether app before running the bridge.
 - USB reliability matters more than app polish in this project. Start with a direct cable and no hubs until basic control works.
-- Phase 1 only proves SDK load and camera enumeration. It does not prove live view or file transfer yet.
+- On this Mac, the signed non-sandbox macOS app host is still the preferred runtime path for real hardware control.
+- Phase 2 capture uses `kEdsPropID_SaveTo = kEdsSaveTo_Host` and `EdsSetCapacity(...)` before triggering the shutter.
+- Phase 2 autofocus currently uses shutter half-press. Live-view autofocus remains out of scope until live view is implemented.
+- If the camera rejects remote autofocus, capture now falls back to a direct shutter attempt by default. Strict autofocus-only behavior is still available for diagnostics.
+- The bridge waits for `kEdsObjectEvent_DirItemRequestTransfer` before downloading the captured file to the requested host path.
+- The local Canon headers expose `kEdsStateEvent_AfResult`, but they do not document body-specific success codes. The bridge logs the raw event data and treats the accepted half-press command as the minimum autofocus signal.
+- Recent successful M50 captures show `EdsOpenSession(...)` taking about 9.2-9.3 seconds, so slow session open is currently expected rather than automatically treated as a hang.
+- Recent successful M50 captures also showed no usable `kEdsStateEvent_AfResult` event before timeout, even though half-press AF, still capture, transfer, and save-to-disk all completed.
+- The bridge now emits live diagnostics during capture so real hardware tests can show whether time is being spent in session open, AF wait, still capture, or transfer delivery.
 
 ## Verification Plan
 
 Once the SDK is installed and the Canon M50 is connected:
 
 1. build `camera-bridge`
-2. run the probe CLI
-3. confirm terminal output shows `connected`
-4. confirm at least one camera entry is printed with model metadata
-
-Anything beyond that belongs to Phase 2.
+2. run the macOS app-host probe and confirm the camera enumerates
+3. run `camera-bridge-app capture --output-dir /tmp/das-booth-captures`
+4. confirm the session opens, autofocus is attempted, and a file is saved under the requested host directory
+5. review diagnostic output for any camera-specific transfer or autofocus errors

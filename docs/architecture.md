@@ -46,7 +46,7 @@ Native bridge responsible for:
 - starting live view
 - autofocus and capture commands
 - reading and setting supported camera properties
-- exposing a narrow local API in later phases
+- exposing a narrow local API for local integration
 
 The bridge is the source of truth for camera state. UI code does not link to Canon SDK directly.
 
@@ -81,16 +81,19 @@ Phase 1 intentionally keeps runtime scope small:
 
 No persistent service is required yet.
 
-## Future Local API Shape
+## Local API Shape
 
-This is a placeholder contract for Phase 2, not an implemented API:
+Current implemented Phase 2 API:
 
 - `GET /health`
 - `GET /camera`
-- `POST /camera/focus`
 - `POST /camera/capture`
-- `POST /camera/live-view/start`
-- `POST /camera/live-view/stop`
 - `GET /camera/last-capture`
 
-This API should stay narrow and boring.
+Deferred until later:
+
+- `POST /camera/focus`
+- `POST /camera/live-view/start`
+- `POST /camera/live-view/stop`
+
+This API should stay narrow and boring, and on macOS it should run on the signed non-sandbox app-host path rather than the plain CLI host.

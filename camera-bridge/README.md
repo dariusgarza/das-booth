@@ -2,17 +2,15 @@
 
 Native Canon EDSDK bridge for local tether control.
 
-Phase 1 scope is intentionally narrow:
+Current Phase 2 scope:
 - initialize Canon EDSDK
 - enumerate connected cameras
-- print connection status in the terminal
+- open and close a remote camera session
+- trigger autofocus with a shutter half-press
+- capture a still and save it to host disk through Canon transfer events
 
-Not implemented in Phase 1:
-- open session management
+Still not implemented:
 - live view
-- autofocus
-- still capture
-- local HTTP or WebSocket API
 
 ## Build
 
@@ -37,26 +35,112 @@ cmake -S . -B build \
 ./build/camera-bridge/camera-bridge
 ```
 
+To capture and save to disk:
+
+```bash
+./build/camera-bridge/camera-bridge capture --output-dir /tmp/das-booth-captures
+```
+
+To run the local API:
+
+```bash
+./build/camera-bridge/camera-bridge serve --port 8787
+```
+
 ## macOS App Host
 
 The CLI probe is useful for diagnostics, but on this Mac the working discovery path is a signed macOS app host.
 
 Current practical path:
 
-1. Build `camera_bridge_app` in Xcode
-2. Re-sign the built app without sandbox entitlements
-3. Run the app-host probe
+1. Build `camera_bridge_app` from the repo root
+2. Use the generated non-sandbox app bundle under `build/camera-bridge/`
+3. Run the app-host probe, capture command, or local API from that bundle
+
+Example build command:
+
+```bash
+cmake --build build --target camera_bridge_app
+```
 
 Example run command:
 
 ```bash
-./build-xcode/camera-bridge/Debug/camera-bridge-app.app/Contents/MacOS/camera-bridge-app --watch 10
+./build/camera-bridge/camera-bridge-app.app/Contents/MacOS/camera-bridge-app --watch 10
+```
+
+Example capture command:
+
+```bash
+./build/camera-bridge/camera-bridge-app.app/Contents/MacOS/camera-bridge-app capture --output-dir /tmp/das-booth-captures
 ```
 
 Current known macOS behavior:
 - CLI host: initializes EDSDK but may return zero cameras
 - signed sandboxed app host: crashes inside `EdsInitializeSDK()`
 - signed non-sandbox app host: successfully detects `Canon EOS M50`
+- capture work should be validated on the signed non-sandbox app host first
+- on macOS, the local API should be served from the non-sandbox app host for real camera control
+- healthy session open is currently slow, about 9.2-9.3 seconds in recent M50 tests
+
+## Capture Assumptions
+
+- Host-save capture uses `kEdsPropID_SaveTo = kEdsSaveTo_Host` plus `EdsSetCapacity(...)`.
+- Autofocus currently uses shutter half-press, not live-view AF, because live view is still out of scope.
+- Capture now falls back to shutter release by default if the camera rejects remote autofocus. Use `--strict-autofocus` or `"allowAutofocusFailure": false` to make AF failure fatal again.
+- The bridge waits for `kEdsObjectEvent_DirItemRequestTransfer` and downloads the delivered file directly to the requested output directory.
+- Exact `kEdsStateEvent_AfResult` values are not documented in the local headers, so the bridge records the numeric event data and treats the half-press command itself as the minimum autofocus proof.
+- Recent successful captures on the local M50 still did not deliver a useful `kEdsStateEvent_AfResult` before timeout, even though the half-press command and final capture succeeded.
+- Live diagnostics are now emitted during `capture`, which makes it possible to see whether a slow run is blocked in session open, autofocus, still capture, or transfer delivery.
+
+## Local API
+
+Implemented Phase 2 endpoints:
+
+- `GET /health`
+- `GET /camera`
+- `POST /camera/capture`
+- `GET /camera/last-capture`
+
+Default bind:
+
+```text
+http://127.0.0.1:8787
+```
+
+Example app-host server command:
+
+```bash
+./build/camera-bridge/camera-bridge-app.app/Contents/MacOS/camera-bridge-app serve --port 8787
+```
+
+Example capture request:
+
+```bash
+curl -X POST http://127.0.0.1:8787/camera/capture \
+  -H 'Content-Type: application/json' \
+  -d '{"outputDir":"/tmp/das-booth-captures","autofocus":true}'
+```
+
+Supported JSON request fields for `POST /camera/capture`:
+
+- `outputDir`
+- `cameraIndex`
+- `autofocus`
+- `allowAutofocusFailure`
+- `discoverySeconds`
+- `autofocusTimeoutSeconds`
+- `captureTimeoutSeconds`
+
+`GET /camera/last-capture` returns the last successful capture held in server memory for the current process lifetime.
+
+If you want strict autofocus-only behavior from the CLI or app host, use:
+
+```bash
+./build/camera-bridge/camera-bridge-app.app/Contents/MacOS/camera-bridge-app capture \
+  --output-dir /tmp/das-booth-captures \
+  --strict-autofocus
+```
 
 ## Expected Output
 
@@ -83,6 +167,20 @@ camera-bridge-app: initializing Canon EDSDK
 camera status: connected
 detected 1 camera(s)
 [0] Canon EOS M50 (0, subtype=1)
+```
+
+Capture output on success looks like:
+
+```text
+camera-bridge-app: initializing Canon EDSDK
+camera-bridge-app: capturing to /tmp/das-booth-captures
+[live] EdsOpenSession: opening camera session
+[live] EdsOpenSession: opened camera session in 9314 ms
+[live] Capture: sending still capture command
+[live] kEdsObjectEvent_DirItemRequestTransfer: received transfer request for captured file
+camera status: captured
+captured photo to /tmp/das-booth-captures/IMG_0001.CR3
+saved path: /tmp/das-booth-captures/IMG_0001.CR3
 ```
 
 ## Source Layout

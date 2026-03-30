@@ -39,6 +39,7 @@ set_target_properties(canon_edsdk PROPERTIES
 
 add_executable(camera_bridge_cli
   src/main.cpp
+  src/camera_api_server.cpp
   src/edsdk_bridge.cpp
 )
 
@@ -58,10 +59,14 @@ if(APPLE)
 endif()
 
 target_link_libraries(camera_bridge_cli PRIVATE canon_edsdk)
+if(WIN32)
+  target_link_libraries(camera_bridge_cli PRIVATE ws2_32)
+endif()
 
 if(APPLE)
   add_executable(camera_bridge_app MACOSX_BUNDLE
     src/main_macos.mm
+    src/camera_api_server.cpp
     src/edsdk_bridge.cpp
   )
 
@@ -113,15 +118,27 @@ if(APPLE)
 
   if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
     find_program(CODESIGN_EXECUTABLE codesign REQUIRED)
-    add_custom_command(TARGET camera_bridge_app POST_BUILD
-      COMMAND "${CODESIGN_EXECUTABLE}"
-        --force
-        --deep
-        --sign -
-        --entitlements "${CMAKE_CURRENT_SOURCE_DIR}/macos/CameraBridge.entitlements"
-        "$<TARGET_BUNDLE_DIR:camera_bridge_app>"
-      COMMENT "Ad-hoc signing camera-bridge-app with USB entitlement"
-      VERBATIM
-    )
+    if(CAMERA_BRIDGE_ENABLE_APP_SANDBOX)
+      add_custom_command(TARGET camera_bridge_app POST_BUILD
+        COMMAND "${CODESIGN_EXECUTABLE}"
+          --force
+          --deep
+          --sign -
+          --entitlements "${CMAKE_CURRENT_SOURCE_DIR}/macos/CameraBridge.entitlements"
+          "$<TARGET_BUNDLE_DIR:camera_bridge_app>"
+        COMMENT "Ad-hoc signing camera-bridge-app with sandbox entitlements"
+        VERBATIM
+      )
+    else()
+      add_custom_command(TARGET camera_bridge_app POST_BUILD
+        COMMAND "${CODESIGN_EXECUTABLE}"
+          --force
+          --deep
+          --sign -
+          "$<TARGET_BUNDLE_DIR:camera_bridge_app>"
+        COMMENT "Ad-hoc signing camera-bridge-app without sandbox entitlements"
+        VERBATIM
+      )
+    endif()
   endif()
 endif()
