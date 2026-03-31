@@ -2,15 +2,17 @@
 
 Native Canon EDSDK bridge for local tether control.
 
-Current Phase 2 scope:
+Current bridge scope:
 - initialize Canon EDSDK
 - enumerate connected cameras
 - open and close a remote camera session
 - trigger autofocus with a shutter half-press
 - capture a still and save it to host disk through Canon transfer events
+- start and stop a persistent EVF live-view session
+- download live-view JPEG frames over the local API
 
 Still not implemented:
-- live view
+- UI wiring for the live-view backend
 
 ## Build
 
@@ -86,7 +88,7 @@ Current known macOS behavior:
 ## Capture Assumptions
 
 - Host-save capture uses `kEdsPropID_SaveTo = kEdsSaveTo_Host` plus `EdsSetCapacity(...)`.
-- Autofocus currently uses shutter half-press, not live-view AF, because live view is still out of scope.
+- Autofocus currently uses shutter half-press, not live-view AF.
 - Capture now falls back to shutter release by default if the camera rejects remote autofocus. Use `--strict-autofocus` or `"allowAutofocusFailure": false` to make AF failure fatal again.
 - The bridge waits for `kEdsObjectEvent_DirItemRequestTransfer` and downloads the delivered file directly to the requested output directory.
 - Exact `kEdsStateEvent_AfResult` values are not documented in the local headers, so the bridge records the numeric event data and treats the half-press command itself as the minimum autofocus proof.
@@ -95,10 +97,14 @@ Current known macOS behavior:
 
 ## Local API
 
-Implemented Phase 2 endpoints:
+Implemented endpoints:
 
 - `GET /health`
 - `GET /camera`
+- `GET /camera/live-view`
+- `POST /camera/live-view/start`
+- `GET /camera/live-view/frame`
+- `POST /camera/live-view/stop`
 - `POST /camera/capture`
 - `GET /camera/last-capture`
 
@@ -121,6 +127,25 @@ curl -X POST http://127.0.0.1:8787/camera/capture \
   -H 'Content-Type: application/json' \
   -d '{"outputDir":"/tmp/das-booth-captures","autofocus":true}'
 ```
+
+Example live-view start request:
+
+```bash
+curl -X POST http://127.0.0.1:8787/camera/live-view/start \
+  -H 'Content-Type: application/json' \
+  -d '{"cameraIndex":0}'
+```
+
+Example live-view frame request:
+
+```bash
+curl http://127.0.0.1:8787/camera/live-view/frame --output /tmp/das-booth-live-view.jpg
+```
+
+`GET /camera/live-view` returns the current live-view session status.
+`POST /camera/live-view/start` keeps a camera session open for preview.
+`GET /camera/live-view/frame` downloads one JPEG EVF frame from the active live-view session.
+`POST /camera/live-view/stop` tears the live-view session down cleanly.
 
 Supported JSON request fields for `POST /camera/capture`:
 

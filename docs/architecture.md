@@ -83,17 +83,19 @@ No persistent service is required yet.
 
 ## Local API Shape
 
-Current implemented Phase 2 API:
+Current implemented API:
 
 - `GET /health`
 - `GET /camera`
+- `GET /camera/live-view`
+- `POST /camera/live-view/start`
+- `GET /camera/live-view/frame`
+- `POST /camera/live-view/stop`
 - `POST /camera/capture`
 - `GET /camera/last-capture`
 
 Deferred until later:
 
 - `POST /camera/focus`
-- `POST /camera/live-view/start`
-- `POST /camera/live-view/stop`
 
 This API should stay narrow and boring, and on macOS it should run on the signed non-sandbox app-host path rather than the plain CLI host.

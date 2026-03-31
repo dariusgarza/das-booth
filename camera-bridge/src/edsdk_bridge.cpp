@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <iomanip>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -15,6 +17,43 @@
 
 #include "EDSDK.h"
 #include "EDSDKErrors.h"
+
+struct EventState {
+  std::mutex mutex;
+  std::vector<EdsDirectoryItemRef> pending_transfers;
+  bool autofocus_result_received = false;
+  EdsUInt32 autofocus_event_data = 0;
+  bool capture_error_received = false;
+  EdsUInt32 capture_error_event_data = 0;
+  bool internal_error_received = false;
+  EdsUInt32 internal_error_event_data = 0;
+  bool shutdown_warning_received = false;
+  EdsUInt32 shutdown_seconds = 0;
+
+  ~EventState() {
+    for (auto& transfer : pending_transfers) {
+      if (transfer != nullptr) {
+        EdsRelease(transfer);
+        transfer = nullptr;
+      }
+    }
+  }
+};
+
+struct EdsdkLiveViewSession::Impl {
+  mutable std::mutex mutex;
+  bool sdk_initialized = false;
+  bool session_open = false;
+  bool live_view_enabled = false;
+  bool handlers_registered = false;
+  bool has_original_output_device = false;
+  EdsUInt32 original_output_device = 0;
+  EdsCameraRef camera = nullptr;
+  EventState event_state;
+  CameraInfo camera_info;
+  int camera_index = 0;
+  int camera_discovery_seconds = 5;
+};
 
 namespace {
 
@@ -113,25 +152,6 @@ class SessionLifetime {
  private:
   EdsCameraRef camera_ = nullptr;
   bool opened_ = false;
-};
-
-struct EventState {
-  std::mutex mutex;
-  std::vector<EdsDirectoryItemRef> pending_transfers;
-  bool autofocus_result_received = false;
-  EdsUInt32 autofocus_event_data = 0;
-  bool capture_error_received = false;
-  EdsUInt32 capture_error_event_data = 0;
-  bool internal_error_received = false;
-  EdsUInt32 internal_error_event_data = 0;
-  bool shutdown_warning_received = false;
-  EdsUInt32 shutdown_seconds = 0;
-
-  ~EventState() {
-    for (auto& transfer : pending_transfers) {
-      ReleaseRef(transfer);
-    }
-  }
 };
 
 struct CameraSelection {
@@ -709,6 +729,229 @@ bool DownloadDirectoryItem(ResultT& result,
   return true;
 }
 
+template <typename ResultT>
+bool PrepareOutputDirectory(ResultT& result,
+                            const std::string& requested_output_directory,
+                            std::filesystem::path& output_directory) {
+  if (requested_output_directory.empty()) {
+    result.status = "error";
+    result.detail = "output directory is required for capture";
+    AddDiagnostic(result, "CaptureRequest", "missing output directory");
+    return false;
+  }
+
+  output_directory = requested_output_directory;
+  std::error_code fs_error;
+  std::filesystem::create_directories(output_directory, fs_error);
+  if (fs_error) {
+    result.status = "error";
+    result.detail = "failed to create output directory " + output_directory.string() + ": " + fs_error.message();
+    AddDiagnostic(result, "Filesystem", "failed to create output directory");
+    return false;
+  }
+
+  output_directory = std::filesystem::absolute(output_directory, fs_error);
+  if (fs_error) {
+    result.status = "error";
+    result.detail = "failed to resolve output directory " + requested_output_directory + ": " + fs_error.message();
+    AddDiagnostic(result, "Filesystem", "failed to resolve output directory");
+    return false;
+  }
+
+  AddDiagnostic(result, "Filesystem", "capture output directory is " + output_directory.string());
+  return true;
+}
+
+void ResetEventState(EventState& state) {
+  std::lock_guard<std::mutex> lock(state.mutex);
+  for (auto& transfer : state.pending_transfers) {
+    ReleaseRef(transfer);
+  }
+  state.pending_transfers.clear();
+  state.autofocus_result_received = false;
+  state.autofocus_event_data = 0;
+  state.capture_error_received = false;
+  state.capture_error_event_data = 0;
+  state.internal_error_received = false;
+  state.internal_error_event_data = 0;
+  state.shutdown_warning_received = false;
+  state.shutdown_seconds = 0;
+}
+
+template <typename ResultT>
+bool EnableLiveView(ResultT& result,
+                    EventState& state,
+                    EdsCameraRef camera,
+                    EdsUInt32& original_output_device) {
+  original_output_device = 0;
+  EdsError error = EdsGetPropertyData(
+      camera, kEdsPropID_Evf_OutputDevice, 0, sizeof(original_output_device), &original_output_device);
+  if (error != EDS_ERR_OK) {
+    AddDiagnostic(result, "EdsGetPropertyData", "failed to read EVF output device", error);
+    result.status = "error";
+    result.detail = "failed to read EVF output device: " + FormatError(error);
+    return false;
+  }
+
+  AddDiagnostic(result,
+                "EdsGetPropertyData",
+                "current EVF output device flags = " + std::to_string(original_output_device));
+
+  const EdsUInt32 enabled_output_device = original_output_device | kEdsEvfOutputDevice_PC;
+  error = EdsSetPropertyData(
+      camera, kEdsPropID_Evf_OutputDevice, 0, sizeof(enabled_output_device), &enabled_output_device);
+  if (error != EDS_ERR_OK) {
+    AddDiagnostic(result, "EdsSetPropertyData", "failed to route EVF output to host PC", error);
+    result.status = "error";
+    result.detail = "failed to route EVF output to host PC: " + FormatError(error);
+    return false;
+  }
+
+  AddDiagnostic(result,
+                "EdsSetPropertyData",
+                "enabled EVF output to host PC with flags = " + std::to_string(enabled_output_device));
+
+  if (!PumpSdkEvents(result, 0.25)) {
+    return false;
+  }
+  return MaybeExtendShutdownTimer(result, state, camera);
+}
+
+template <typename ResultT>
+bool EnableLiveViewWithOutputDevice(ResultT& result,
+                                    EventState& state,
+                                    EdsCameraRef camera,
+                                    EdsUInt32 original_output_device) {
+  const EdsUInt32 enabled_output_device = original_output_device | kEdsEvfOutputDevice_PC;
+  const EdsError error = EdsSetPropertyData(
+      camera, kEdsPropID_Evf_OutputDevice, 0, sizeof(enabled_output_device), &enabled_output_device);
+  if (error != EDS_ERR_OK) {
+    AddDiagnostic(result, "EdsSetPropertyData", "failed to re-enable EVF output to host PC", error);
+    result.status = "error";
+    result.detail = "failed to re-enable EVF output to host PC: " + FormatError(error);
+    return false;
+  }
+
+  AddDiagnostic(result,
+                "EdsSetPropertyData",
+                "re-enabled EVF output to host PC with flags = " + std::to_string(enabled_output_device));
+
+  if (!PumpSdkEvents(result, 0.25)) {
+    return false;
+  }
+  return MaybeExtendShutdownTimer(result, state, camera);
+}
+
+template <typename ResultT>
+bool DisableLiveView(ResultT& result,
+                     EdsCameraRef camera,
+                     EdsUInt32 original_output_device,
+                     bool has_original_output_device) {
+  if (camera == nullptr || !has_original_output_device) {
+    return true;
+  }
+
+  const EdsError error = EdsSetPropertyData(
+      camera, kEdsPropID_Evf_OutputDevice, 0, sizeof(original_output_device), &original_output_device);
+  if (error != EDS_ERR_OK) {
+    AddDiagnostic(result, "EdsSetPropertyData", "failed to restore EVF output device", error);
+    result.status = "error";
+    result.detail = "failed to restore EVF output device: " + FormatError(error);
+    return false;
+  }
+
+  AddDiagnostic(result,
+                "EdsSetPropertyData",
+                "restored EVF output device flags = " + std::to_string(original_output_device));
+  return true;
+}
+
+template <typename ResultT>
+bool DownloadLiveViewFrame(ResultT& result,
+                           EventState& state,
+                           EdsCameraRef camera,
+                           const CameraInfo& camera_info,
+                           std::vector<std::uint8_t>& jpeg_bytes) {
+  if (!PumpSdkEvents(result, 0.01)) {
+    return false;
+  }
+  if (!MaybeExtendShutdownTimer(result, state, camera)) {
+    return false;
+  }
+
+  constexpr EdsUInt32 kInitialBufferSize = 2 * 1024 * 1024;
+  EdsStreamRef stream = nullptr;
+  EdsEvfImageRef evf_image = nullptr;
+
+  EdsError error = EdsCreateMemoryStream(kInitialBufferSize, &stream);
+  if (error != EDS_ERR_OK) {
+    AddDiagnostic(result, "EdsCreateMemoryStream", "failed to allocate EVF memory stream", error);
+    result.status = "error";
+    result.detail = "failed to allocate EVF memory stream: " + FormatError(error);
+    return false;
+  }
+  RefLifetime<EdsStreamRef> stream_lifetime(stream);
+
+  error = EdsCreateEvfImageRef(stream, &evf_image);
+  if (error != EDS_ERR_OK) {
+    AddDiagnostic(result, "EdsCreateEvfImageRef", "failed to create EVF image ref", error);
+    result.status = "error";
+    result.detail = "failed to create EVF image ref: " + FormatError(error);
+    return false;
+  }
+  RefLifetime<EdsEvfImageRef> evf_image_lifetime(evf_image);
+
+  const auto download_started_at = Clock::now();
+  error = EdsDownloadEvfImage(camera, evf_image);
+  if (error == EDS_ERR_OBJECT_NOTREADY || error == EDS_ERR_DEVICE_BUSY) {
+    AddDiagnostic(result, "EdsDownloadEvfImage", "live view frame not ready yet", error);
+    result.status = "warming_up";
+    result.detail = "live view frame not ready yet";
+    result.camera = camera_info;
+    return false;
+  }
+  if (error != EDS_ERR_OK) {
+    AddDiagnostic(result, "EdsDownloadEvfImage", "failed to download EVF frame", error);
+    result.status = "error";
+    result.detail = "failed to download EVF frame: " + FormatError(error);
+    return false;
+  }
+  AddDiagnostic(result,
+                "EdsDownloadEvfImage",
+                "downloaded EVF frame in " + FormatElapsed(Clock::now() - download_started_at));
+
+  EdsUInt64 length = 0;
+  error = EdsGetLength(stream, &length);
+  if (error != EDS_ERR_OK) {
+    AddDiagnostic(result, "EdsGetLength", "failed to read EVF stream length", error);
+    result.status = "error";
+    result.detail = "failed to read EVF stream length: " + FormatError(error);
+    return false;
+  }
+
+  EdsVoid* pointer = nullptr;
+  error = EdsGetPointer(stream, &pointer);
+  if (error != EDS_ERR_OK) {
+    AddDiagnostic(result, "EdsGetPointer", "failed to read EVF stream pointer", error);
+    result.status = "error";
+    result.detail = "failed to read EVF stream pointer: " + FormatError(error);
+    return false;
+  }
+
+  if (pointer == nullptr || length == 0) {
+    AddDiagnostic(result, "LiveView", "EVF frame stream was empty");
+    result.status = "error";
+    result.detail = "downloaded EVF frame was empty";
+    return false;
+  }
+
+  const auto* bytes = static_cast<const std::uint8_t*>(pointer);
+  jpeg_bytes.assign(bytes, bytes + static_cast<std::size_t>(length));
+  result.camera = camera_info;
+  AddDiagnostic(result, "LiveView", "copied " + std::to_string(length) + " EVF JPEG bytes");
+  return true;
+}
+
 }  // namespace
 
 DetectionResult EdsdkBridge::probe(bool watch_for_camera, int watch_seconds) const {
@@ -741,32 +984,10 @@ CaptureResult EdsdkBridge::capture_photo(const CaptureRequest& request) const {
   CaptureResult result;
   const ScopedDiagnosticCallback diagnostic_callback(request.diagnostic_callback);
 
-  if (request.output_directory.empty()) {
-    result.status = "error";
-    result.detail = "output directory is required for capture";
-    AddDiagnostic(result, "CaptureRequest", "missing output directory");
-    return result;
-  }
-
   std::filesystem::path output_directory = request.output_directory;
-  std::error_code fs_error;
-  std::filesystem::create_directories(output_directory, fs_error);
-  if (fs_error) {
-    result.status = "error";
-    result.detail = "failed to create output directory " + output_directory.string() + ": " + fs_error.message();
-    AddDiagnostic(result, "Filesystem", "failed to create output directory");
+  if (!PrepareOutputDirectory(result, request.output_directory, output_directory)) {
     return result;
   }
-
-  output_directory = std::filesystem::absolute(output_directory, fs_error);
-  if (fs_error) {
-    result.status = "error";
-    result.detail = "failed to resolve output directory " + request.output_directory + ": " + fs_error.message();
-    AddDiagnostic(result, "Filesystem", "failed to resolve output directory");
-    return result;
-  }
-
-  AddDiagnostic(result, "Filesystem", "capture output directory is " + output_directory.string());
 
   SdkLifetime sdk_lifetime;
   if (!InitializeSdk(result, sdk_lifetime)) {
@@ -841,4 +1062,294 @@ CaptureResult EdsdkBridge::capture_photo(const CaptureRequest& request) const {
   result.status = "captured";
   result.detail = "captured photo to " + result.saved_path;
   return result;
+}
+
+EdsdkLiveViewSession::EdsdkLiveViewSession() : impl_(std::make_unique<Impl>()) {}
+
+EdsdkLiveViewSession::~EdsdkLiveViewSession() {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  destroy_session_locked();
+}
+
+LiveViewStartResult EdsdkLiveViewSession::start(const LiveViewStartRequest& request) {
+  LiveViewStartResult result;
+  const ScopedDiagnosticCallback diagnostic_callback(request.diagnostic_callback);
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+
+  if (impl_->live_view_enabled) {
+    result.ok = true;
+    result.status = "live_view_active";
+    result.detail = "live view is already active";
+    result.camera = impl_->camera_info;
+    AddDiagnostic(result, "LiveView", "reused existing live view session");
+    return result;
+  }
+
+  destroy_session_locked();
+
+  const EdsError initialize_error = EdsInitializeSDK();
+  if (initialize_error != EDS_ERR_OK) {
+    AddDiagnostic(result, "EdsInitializeSDK", "failed to initialize Canon EDSDK", initialize_error);
+    result.status = "error";
+    result.detail = "failed to initialize Canon EDSDK: " + FormatError(initialize_error);
+    return result;
+  }
+  impl_->sdk_initialized = true;
+  AddDiagnostic(result, "EdsInitializeSDK", "initialized Canon EDSDK for live view");
+
+  g_camera_added.store(false);
+  const EdsError camera_added_error = EdsSetCameraAddedHandler(HandleCameraAdded, nullptr);
+  if (camera_added_error != EDS_ERR_OK) {
+    AddDiagnostic(result, "EdsSetCameraAddedHandler", "failed to register camera-added callback", camera_added_error);
+  } else {
+    AddDiagnostic(result, "EdsSetCameraAddedHandler", "registered camera-added callback");
+  }
+
+  PumpLocalEvents(1.0);
+  AddDiagnostic(result, "EventLoop", "processed local event loop for 1.0 second after live view SDK init");
+
+  CameraSelection selection;
+  if (!SelectCamera(result, request.camera_index, request.camera_discovery_seconds, selection)) {
+    if (selection.detected_count == 0) {
+      result.status = "disconnected";
+      result.detail = "cannot start live view without a detected camera";
+      AddDiagnostic(result, "LiveView", "live view start aborted because no camera was detected");
+    }
+    destroy_session_locked();
+    return result;
+  }
+
+  impl_->camera = selection.camera;
+  selection.camera = nullptr;
+  impl_->camera_info = selection.info;
+  impl_->camera_index = request.camera_index;
+  impl_->camera_discovery_seconds = request.camera_discovery_seconds;
+  result.camera = impl_->camera_info;
+
+  if (!RegisterCaptureHandlers(result, impl_->event_state, impl_->camera)) {
+    destroy_session_locked();
+    return result;
+  }
+  impl_->handlers_registered = true;
+
+  AddDiagnostic(result, "EdsOpenSession", "opening live view camera session");
+  const auto session_started_at = Clock::now();
+  const EdsError open_error = EdsOpenSession(impl_->camera);
+  if (open_error != EDS_ERR_OK) {
+    AddDiagnostic(result, "EdsOpenSession", "failed to open live view camera session", open_error);
+    result.status = "error";
+    result.detail = "failed to open live view camera session: " + FormatError(open_error);
+    destroy_session_locked();
+    return result;
+  }
+  impl_->session_open = true;
+  AddDiagnostic(result,
+                "EdsOpenSession",
+                "opened live view camera session in " + FormatElapsed(Clock::now() - session_started_at));
+
+  if (!EnableLiveView(result, impl_->event_state, impl_->camera, impl_->original_output_device)) {
+    destroy_session_locked();
+    return result;
+  }
+
+  impl_->has_original_output_device = true;
+  impl_->live_view_enabled = true;
+  result.ok = true;
+  result.status = "live_view_active";
+  result.detail = "live view started for " + impl_->camera_info.device_description;
+  return result;
+}
+
+LiveViewFrameResult EdsdkLiveViewSession::download_frame() {
+  LiveViewFrameResult result;
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+
+  if (!impl_->live_view_enabled || impl_->camera == nullptr) {
+    result.status = "inactive";
+    result.detail = "live view is not active";
+    AddDiagnostic(result, "LiveView", "frame request rejected because live view is inactive");
+    return result;
+  }
+
+  const bool downloaded = DownloadLiveViewFrame(
+      result, impl_->event_state, impl_->camera, impl_->camera_info, result.jpeg_bytes);
+  if (!downloaded) {
+    return result;
+  }
+
+  result.ok = true;
+  result.status = "live_view_frame";
+  result.detail = "downloaded live view frame";
+  return result;
+}
+
+CaptureResult EdsdkLiveViewSession::capture_photo(const CaptureRequest& request) {
+  CaptureResult result;
+  const ScopedDiagnosticCallback diagnostic_callback(request.diagnostic_callback);
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+
+  if (!impl_->live_view_enabled || impl_->camera == nullptr) {
+    result.status = "inactive";
+    result.detail = "live view is not active";
+    AddDiagnostic(result, "LiveView", "capture request rejected because live view is inactive");
+    return result;
+  }
+
+  std::filesystem::path output_directory = request.output_directory;
+  if (!PrepareOutputDirectory(result, request.output_directory, output_directory)) {
+    return result;
+  }
+
+  result.camera = impl_->camera_info;
+  ResetEventState(impl_->event_state);
+
+  if (!DisableLiveView(result, impl_->camera, impl_->original_output_device, impl_->has_original_output_device)) {
+    return result;
+  }
+  impl_->live_view_enabled = false;
+
+  bool should_resume_live_view = true;
+
+  if (!ConfigureHostSave(result, impl_->camera, output_directory)) {
+    should_resume_live_view = impl_->has_original_output_device;
+  } else if (request.autofocus &&
+             !TriggerAutofocus(result,
+                               impl_->event_state,
+                               impl_->camera,
+                               request.autofocus_timeout_seconds,
+                               request.allow_capture_on_autofocus_failure)) {
+    should_resume_live_view = impl_->has_original_output_device;
+  } else {
+    AddDiagnostic(result, "Capture", "sending still capture command from active live view session");
+    const auto take_picture_started_at = Clock::now();
+    const EdsError capture_error = EdsSendCommand(impl_->camera, kEdsCameraCommand_TakePicture, 0);
+    if (capture_error != EDS_ERR_OK) {
+      AddDiagnostic(result, "EdsSendCommand", "failed to trigger still capture from live view session", capture_error);
+      result.status = "error";
+      result.detail = "failed to trigger still capture from live view session: " + FormatError(capture_error);
+    } else {
+      AddDiagnostic(result,
+                    "EdsSendCommand",
+                    "triggered still capture from live view session in " +
+                        FormatElapsed(Clock::now() - take_picture_started_at));
+
+      EdsDirectoryItemRef directory_item = nullptr;
+      if (WaitForTransferRequest(
+              result, impl_->event_state, impl_->camera, request.capture_timeout_seconds, directory_item)) {
+        RefLifetime<EdsDirectoryItemRef> directory_item_lifetime(directory_item);
+        if (DownloadDirectoryItem(result, directory_item, output_directory)) {
+          result.ok = true;
+          result.status = "captured";
+          result.detail = "captured photo to " + result.saved_path;
+        }
+      }
+    }
+  }
+
+  ResetEventState(impl_->event_state);
+  LiveViewStartResult resume_result;
+  if (should_resume_live_view) {
+    const bool resumed =
+        EnableLiveViewWithOutputDevice(resume_result, impl_->event_state, impl_->camera, impl_->original_output_device);
+    if (resumed) {
+      impl_->live_view_enabled = true;
+      AddDiagnostic(result, "LiveView", "resumed EVF output after still capture");
+    } else {
+      impl_->live_view_enabled = false;
+      AddDiagnostic(result,
+                    "LiveView",
+                    "failed to resume EVF output after still capture: " + resume_result.detail);
+      if (result.ok) {
+        result.ok = false;
+        result.status = "error";
+        result.detail += " (live view resume failed: " + resume_result.detail + ")";
+      } else if (result.detail.empty()) {
+        result.detail = "live view resume failed: " + resume_result.detail;
+      }
+    }
+  }
+
+  return result;
+}
+
+LiveViewStopResult EdsdkLiveViewSession::stop() {
+  LiveViewStopResult result;
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+
+  if (!impl_->sdk_initialized) {
+    result.ok = true;
+    result.status = "live_view_stopped";
+    result.detail = "live view was already stopped";
+    AddDiagnostic(result, "LiveView", "live view stop requested while already inactive");
+    return result;
+  }
+
+  DisableLiveView(result, impl_->camera, impl_->original_output_device, impl_->has_original_output_device);
+  if (impl_->session_open && impl_->camera != nullptr) {
+    const EdsError close_error = EdsCloseSession(impl_->camera);
+    if (close_error != EDS_ERR_OK) {
+      AddDiagnostic(result, "EdsCloseSession", "failed to close live view camera session", close_error);
+      result.status = "error";
+      result.detail = "failed to close live view camera session: " + FormatError(close_error);
+    } else {
+      AddDiagnostic(result, "EdsCloseSession", "closed live view camera session");
+    }
+  }
+
+  destroy_session_locked();
+
+  if (result.status == "error") {
+    return result;
+  }
+
+  result.ok = true;
+  result.status = "live_view_stopped";
+  result.detail = "live view stopped";
+  return result;
+}
+
+LiveViewStatus EdsdkLiveViewSession::status() const {
+  LiveViewStatus result;
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+
+  result.ok = true;
+  result.active = impl_->live_view_enabled && impl_->camera != nullptr;
+  result.status = result.active ? "live_view_active" : "live_view_inactive";
+  result.detail = result.active ? "live view session is active" : "live view session is inactive";
+  result.camera = impl_->camera_info;
+  result.camera_index = impl_->camera_index;
+  result.camera_discovery_seconds = impl_->camera_discovery_seconds;
+  return result;
+}
+
+void EdsdkLiveViewSession::destroy_session_locked() {
+  if (impl_->camera != nullptr && impl_->has_original_output_device) {
+    EdsSetPropertyData(impl_->camera,
+                       kEdsPropID_Evf_OutputDevice,
+                       0,
+                       sizeof(impl_->original_output_device),
+                       &impl_->original_output_device);
+  }
+
+  if (impl_->session_open && impl_->camera != nullptr) {
+    EdsCloseSession(impl_->camera);
+  }
+
+  ReleaseRef(impl_->camera);
+
+  if (impl_->sdk_initialized) {
+    EdsTerminateSDK();
+  }
+
+  impl_->sdk_initialized = false;
+  impl_->session_open = false;
+  impl_->live_view_enabled = false;
+  impl_->handlers_registered = false;
+  impl_->has_original_output_device = false;
+  impl_->original_output_device = 0;
+  impl_->camera_info = {};
+  impl_->camera_index = 0;
+  impl_->camera_discovery_seconds = 5;
+
+  ResetEventState(impl_->event_state);
 }

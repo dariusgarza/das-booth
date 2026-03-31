@@ -208,6 +208,54 @@ std::string CaptureJson(const CaptureResult& result) {
   return stream.str();
 }
 
+std::string LiveViewStartJson(const LiveViewStartResult& result) {
+  std::ostringstream stream;
+  stream << '{'
+         << "\"ok\":" << (result.ok ? "true" : "false") << ','
+         << "\"status\":\"" << EscapeJson(result.status) << "\","
+         << "\"detail\":\"" << EscapeJson(result.detail) << "\","
+         << "\"camera\":" << CameraJson(result.camera) << ','
+         << "\"diagnostics\":" << DiagnosticsJson(result.diagnostics)
+         << '}';
+  return stream.str();
+}
+
+std::string LiveViewStopJson(const LiveViewStopResult& result) {
+  std::ostringstream stream;
+  stream << '{'
+         << "\"ok\":" << (result.ok ? "true" : "false") << ','
+         << "\"status\":\"" << EscapeJson(result.status) << "\","
+         << "\"detail\":\"" << EscapeJson(result.detail) << "\","
+         << "\"diagnostics\":" << DiagnosticsJson(result.diagnostics)
+         << '}';
+  return stream.str();
+}
+
+std::string LiveViewStatusJson(const LiveViewStatus& result) {
+  std::ostringstream stream;
+  stream << '{'
+         << "\"ok\":" << (result.ok ? "true" : "false") << ','
+         << "\"active\":" << (result.active ? "true" : "false") << ','
+         << "\"status\":\"" << EscapeJson(result.status) << "\","
+         << "\"detail\":\"" << EscapeJson(result.detail) << "\","
+         << "\"camera\":" << CameraJson(result.camera) << ','
+         << "\"cameraIndex\":" << result.camera_index << ','
+         << "\"discoverySeconds\":" << result.camera_discovery_seconds
+         << '}';
+  return stream.str();
+}
+
+void AppendDiagnostic(std::vector<BridgeDiagnostic>& diagnostics,
+                      std::string step,
+                      std::string detail,
+                      std::uint32_t error_code = 0) {
+  BridgeDiagnostic diagnostic;
+  diagnostic.step = std::move(step);
+  diagnostic.detail = std::move(detail);
+  diagnostic.error_code = error_code;
+  diagnostics.push_back(std::move(diagnostic));
+}
+
 std::optional<std::string> ExtractJsonString(std::string_view body, std::string_view key) {
   const std::string quoted_key = "\"" + std::string(key) + "\"";
   std::size_t position = body.find(quoted_key);
@@ -492,9 +540,18 @@ CaptureRequest CaptureRequestFromBody(std::string_view body, const ApiServerOpti
   return request;
 }
 
+LiveViewStartRequest LiveViewStartRequestFromBody(std::string_view body, const ApiServerOptions& options) {
+  LiveViewStartRequest request;
+  request.camera_index = ExtractJsonInt(body, "cameraIndex").value_or(0);
+  request.camera_discovery_seconds =
+      ExtractJsonInt(body, "discoverySeconds").value_or(options.camera_discovery_seconds);
+  return request;
+}
+
 HttpResponse HandleRequest(const HttpRequest& request,
                            const ApiServerOptions& options,
                            const EdsdkBridge& bridge,
+                           EdsdkLiveViewSession& live_view_session,
                            CaptureState& capture_state,
                            std::mutex& capture_mutex) {
   if (request.method == "OPTIONS") {
@@ -517,6 +574,65 @@ HttpResponse HandleRequest(const HttpRequest& request,
     return JsonResponse(200, "OK", DetectionJson(result));
   }
 
+  if (request.method == "GET" && request.path == "/camera/live-view") {
+    return JsonResponse(200, "OK", LiveViewStatusJson(live_view_session.status()));
+  }
+
+  if (request.method == "POST" && request.path == "/camera/live-view/start") {
+    LiveViewStartRequest live_view_request = LiveViewStartRequestFromBody(request.body, options);
+    live_view_request.diagnostic_callback = [](const BridgeDiagnostic& diagnostic) {
+      PrintLiveDiagnostic(diagnostic);
+    };
+
+    const LiveViewStartResult result = live_view_session.start(live_view_request);
+    if (result.ok) {
+      return JsonResponse(200, "OK", LiveViewStartJson(result));
+    }
+
+    if (result.status == "disconnected") {
+      return JsonResponse(409, "Conflict", LiveViewStartJson(result));
+    }
+
+    return JsonResponse(500, "Internal Server Error", LiveViewStartJson(result));
+  }
+
+  if (request.method == "GET" && request.path == "/camera/live-view/frame") {
+    const LiveViewFrameResult result = live_view_session.download_frame();
+    if (result.ok) {
+      HttpResponse response;
+      response.status_code = 200;
+      response.status_text = "OK";
+      response.content_type = "image/jpeg";
+      response.body.assign(reinterpret_cast<const char*>(result.jpeg_bytes.data()), result.jpeg_bytes.size());
+      return response;
+    }
+
+    if (result.status == "inactive") {
+      return JsonResponse(409,
+                          "Conflict",
+                          "{\"ok\":false,\"status\":\"inactive\",\"detail\":\"live view is not active\"}");
+    }
+
+    if (result.status == "warming_up") {
+      return JsonResponse(503,
+                          "Service Unavailable",
+                          "{\"ok\":false,\"status\":\"warming_up\",\"detail\":\"live view frame not ready yet\"}");
+    }
+
+    return JsonResponse(500,
+                        "Internal Server Error",
+                        "{\"ok\":false,\"status\":\"error\",\"detail\":\"failed to download live view frame\"}");
+  }
+
+  if (request.method == "POST" && request.path == "/camera/live-view/stop") {
+    const LiveViewStopResult result = live_view_session.stop();
+    if (result.ok) {
+      return JsonResponse(200, "OK", LiveViewStopJson(result));
+    }
+
+    return JsonResponse(500, "Internal Server Error", LiveViewStopJson(result));
+  }
+
   if (request.method == "GET" && request.path == "/camera/last-capture") {
     std::lock_guard<std::mutex> lock(capture_mutex);
     if (!capture_state.has_capture) {
@@ -537,7 +653,12 @@ HttpResponse HandleRequest(const HttpRequest& request,
     capture_request.diagnostic_callback = [](const BridgeDiagnostic& diagnostic) {
       PrintLiveDiagnostic(diagnostic);
     };
-    const CaptureResult result = bridge.capture_photo(capture_request);
+    const LiveViewStatus live_view_status = live_view_session.status();
+    CaptureResult result = live_view_status.active ? live_view_session.capture_photo(capture_request)
+                                                   : bridge.capture_photo(capture_request);
+    if (live_view_status.active) {
+      AppendDiagnostic(result.diagnostics, "LiveView", "captured using the active live view session");
+    }
 
     if (result.ok) {
       std::lock_guard<std::mutex> lock(capture_mutex);
@@ -643,6 +764,7 @@ int CameraApiServer::serve(const ApiServerOptions& options) const {
 
   SocketLifetime listen_socket_lifetime(listen_socket);
   CaptureState capture_state;
+  EdsdkLiveViewSession live_view_session;
   std::mutex capture_mutex;
 
   std::cout << "camera-bridge: serving local API on http://" << options.host << ':' << options.port << '\n';
@@ -695,7 +817,7 @@ int CameraApiServer::serve(const ApiServerOptions& options) const {
     }
 
     const HttpResponse response = HandleRequest(
-        *request, options, bridge_, capture_state, capture_mutex);
+        *request, options, bridge_, live_view_session, capture_state, capture_mutex);
     WriteResponse(client_socket, response);
   }
 

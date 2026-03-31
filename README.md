@@ -4,15 +4,16 @@ Minimal tethered camera control prototype for a Canon M50.
 
 This repository is intentionally scoped as a control-system MVP, not a polished photobooth app. The hard problem is local camera control over USB through Canon EDSDK while keeping the host app flexible enough to map arbitrary external inputs to generic actions.
 
-Current phase: `Phase 2`
+Current phase: `Phase 3`
 
-Phase 2 currently delivers in the native bridge:
+Current native bridge status:
 - repository structure and constraints documentation
 - EDSDK initialization and camera enumeration
 - camera session open and close
 - autofocus trigger before still capture
 - still capture with host save-to-disk
 - narrow local HTTP API for capture/status integration
+- initial live-view session and frame API for Phase 3 integration
 
 Phase 2 hardware status on the local Canon M50:
 - direct app-host capture is verified
@@ -21,9 +22,9 @@ Phase 2 hardware status on the local Canon M50:
 - session open is noticeably slow on this body, around 9.2-9.3 seconds in current testing
 - explicit `kEdsStateEvent_AfResult` events are still not dependable enough to treat as the only autofocus proof
 
-Not implemented yet:
-- live view
+Still not implemented:
 - browser UI
+- hardware-verified end-to-end live view in the app flow
 
 ## Repository Layout
 
@@ -46,7 +47,7 @@ The target architecture is:
 
 `camera-bridge` is a native C++ layer that owns Canon SDK access. `web-ui` is reserved for a later phase and should only talk to the bridge through a local API once capture primitives are working.
 
-## Phase 2 Quick Start
+## Native Quick Start
 
 1. Install Canon EDSDK locally. The SDK is not committed to this repo.
 2. Copy the SDK headers and libraries into the layout documented in [docs/edsdk-notes.md](/Users/goose/Documents/Playground/das_booth/docs/edsdk-notes.md).
@@ -69,7 +70,7 @@ cmake --build build --target camera_bridge_cli
 ./build/camera-bridge/camera-bridge capture --output-dir /tmp/das-booth-captures
 ```
 
-Expected behavior in Phase 2:
+Expected behavior:
 - if the SDK loads and no camera is attached, the bridge prints `disconnected`
 - if a supported Canon camera is attached over USB and available to EDSDK, the bridge prints `connected` and lists detected cameras
 - if a supported Canon camera is attached and free for remote control, `capture` opens a session, attempts autofocus, and saves a still image into the requested host directory
@@ -86,6 +87,10 @@ On this Mac, the signed non-sandbox macOS app host remains the preferred runtime
 Current implemented API surface:
 - `GET /health`
 - `GET /camera`
+- `GET /camera/live-view`
+- `POST /camera/live-view/start`
+- `GET /camera/live-view/frame`
+- `POST /camera/live-view/stop`
 - `POST /camera/capture`
 - `GET /camera/last-capture`
 
