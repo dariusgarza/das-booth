@@ -26,6 +26,28 @@ struct DetectionResult {
   std::vector<BridgeDiagnostic> diagnostics;
 };
 
+struct SdkSessionResult {
+  bool ok = false;
+  std::string status;
+  std::string detail;
+  std::vector<BridgeDiagnostic> diagnostics;
+};
+
+struct FocusRequest {
+  int camera_index = 0;
+  int camera_discovery_seconds = 5;
+  int autofocus_timeout_seconds = 5;
+  std::function<void(const BridgeDiagnostic&)> diagnostic_callback;
+};
+
+struct FocusResult {
+  bool ok = false;
+  std::string status;
+  std::string detail;
+  CameraInfo camera;
+  std::vector<BridgeDiagnostic> diagnostics;
+};
+
 struct CaptureRequest {
   std::string output_directory;
   int camera_index = 0;
@@ -43,6 +65,7 @@ struct CaptureResult {
   std::string detail;
   CameraInfo camera;
   std::string saved_path;
+  std::vector<std::string> saved_paths;
   std::vector<BridgeDiagnostic> diagnostics;
 };
 
@@ -89,7 +112,22 @@ struct LiveViewStatus {
 class EdsdkBridge {
  public:
   DetectionResult probe(bool watch_for_camera = false, int watch_seconds = 0) const;
+  FocusResult focus_camera(const FocusRequest& request) const;
   CaptureResult capture_photo(const CaptureRequest& request) const;
+};
+
+class EdsdkSdkKeepAlive {
+ public:
+  EdsdkSdkKeepAlive();
+  ~EdsdkSdkKeepAlive();
+
+  EdsdkSdkKeepAlive(const EdsdkSdkKeepAlive&) = delete;
+  EdsdkSdkKeepAlive& operator=(const EdsdkSdkKeepAlive&) = delete;
+
+  SdkSessionResult start();
+
+ private:
+  bool active_ = false;
 };
 
 class EdsdkLiveViewSession {
@@ -102,6 +140,7 @@ class EdsdkLiveViewSession {
 
   LiveViewStartResult start(const LiveViewStartRequest& request);
   LiveViewFrameResult download_frame();
+  FocusResult focus_camera(const FocusRequest& request);
   CaptureResult capture_photo(const CaptureRequest& request);
   LiveViewStopResult stop();
   LiveViewStatus status() const;

@@ -6,6 +6,8 @@ This repository is intentionally scoped as a control-system MVP, not a polished 
 
 Current phase: `Phase 3`
 
+Phase 3 close-out status: `complete on the local Canon EOS M50 setup`
+
 Current native bridge status:
 - repository structure and constraints documentation
 - EDSDK initialization and camera enumeration
@@ -14,17 +16,19 @@ Current native bridge status:
 - still capture with host save-to-disk
 - narrow local HTTP API for capture/status integration
 - initial live-view session and frame API for Phase 3 integration
+- minimal dependency-free Phase 3 browser UI in `web-ui/`
 
-Phase 2 hardware status on the local Canon M50:
+Phase 3 hardware status on the local Canon M50:
 - direct app-host capture is verified
 - local API capture is verified
-- repeated captures are verified
-- session open is noticeably slow on this body, around 9.2-9.3 seconds in current testing
+- browser-driven live view is verified
+- browser-driven capture is verified
+- last-capture preview is verified when a browser-renderable file is available
+- session open is still noticeably slow on this body
 - explicit `kEdsStateEvent_AfResult` events are still not dependable enough to treat as the only autofocus proof
 
 Still not implemented:
-- browser UI
-- hardware-verified end-to-end live view in the app flow
+- browser-side physical input listeners
 
 ## Repository Layout
 
@@ -45,7 +49,7 @@ The target architecture is:
 
 `Input device -> local host app -> camera-bridge -> Canon M50 over USB`
 
-`camera-bridge` is a native C++ layer that owns Canon SDK access. `web-ui` is reserved for a later phase and should only talk to the bridge through a local API once capture primitives are working.
+`camera-bridge` is a native C++ layer that owns Canon SDK access. `web-ui` talks to the bridge through the local API and does not link to Canon SDK directly.
 
 ## Native Quick Start
 
@@ -86,13 +90,28 @@ On this Mac, the signed non-sandbox macOS app host remains the preferred runtime
 
 Current implemented API surface:
 - `GET /health`
+- `GET /input-mappings`
 - `GET /camera`
 - `GET /camera/live-view`
 - `POST /camera/live-view/start`
 - `GET /camera/live-view/frame`
 - `POST /camera/live-view/stop`
+- `POST /camera/focus`
 - `POST /camera/capture`
 - `GET /camera/last-capture`
+- `GET /camera/last-capture/file`
+
+## Web UI Quick Start
+
+1. Start the local bridge API:
+
+```bash
+./build/camera-bridge/camera-bridge-app.app/Contents/MacOS/camera-bridge-app serve --port 8787
+```
+
+2. Open [web-ui/index.html](/Users/goose/Documents/Playground/das_booth/web-ui/index.html) in a browser.
+
+The UI defaults to `http://127.0.0.1:8787`, polls bridge state, loads input mappings from bridge-served config, and can display the last capture when the saved file is a browser-supported image format.
 
 ## Key Docs
 
@@ -101,6 +120,7 @@ Current implemented API surface:
 - [Device Inputs](/Users/goose/Documents/Playground/das_booth/docs/device-inputs.md)
 - [EDSDK Notes](/Users/goose/Documents/Playground/das_booth/docs/edsdk-notes.md)
 - [Phase 2 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-2-findings.md)
+- [Phase 3 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-3-findings.md)
 - [Camera Bridge README](/Users/goose/Documents/Playground/das_booth/camera-bridge/README.md)
 
 ## Honest Constraints

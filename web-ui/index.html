@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>das_booth control</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <section class="hero panel">
+        <p class="eyebrow">Phase 3 / web-ui</p>
+        <div class="hero-header">
+          <div>
+            <h1>das_booth control surface</h1>
+            <p class="hero-copy">
+              Minimal browser control for the local Canon bridge. It surfaces bridge health, camera
+              state, live view, focus, capture, input mappings, and the last saved output.
+            </p>
+          </div>
+          <form class="api-form" id="api-form">
+            <label for="api-base">Bridge API</label>
+            <div class="api-row">
+              <input id="api-base" name="api-base" type="url" spellcheck="false" />
+              <button type="submit" class="ghost">Connect</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section class="grid">
+        <article class="panel status-panel">
+          <div class="panel-heading">
+            <h2>Bridge status</h2>
+            <button id="refresh-all" class="ghost" type="button">Refresh</button>
+          </div>
+          <div class="status-strip">
+            <div>
+              <p class="label">Service</p>
+              <p class="status-pill" id="bridge-health">Checking</p>
+            </div>
+            <div>
+              <p class="label">Camera</p>
+              <p class="status-pill" id="camera-status">Unknown</p>
+            </div>
+            <div>
+              <p class="label">Live view</p>
+              <p class="status-pill" id="live-view-status">Inactive</p>
+            </div>
+          </div>
+          <dl class="facts">
+            <div>
+              <dt>Detail</dt>
+              <dd id="camera-detail">Waiting for bridge response.</dd>
+            </div>
+            <div>
+              <dt>Camera</dt>
+              <dd id="camera-name">No camera detected</dd>
+            </div>
+            <div>
+              <dt>Port</dt>
+              <dd id="camera-port">-</dd>
+            </div>
+            <div>
+              <dt>Last action</dt>
+              <dd id="action-detail">No command sent yet.</dd>
+            </div>
+          </dl>
+        </article>
+
+        <article class="panel controls-panel">
+          <div class="panel-heading">
+            <h2>Controls</h2>
+            <p class="mini-copy">Direct bridge commands only. No browser-side camera logic.</p>
+          </div>
+          <div class="button-row">
+            <button id="focus-button" type="button">Focus</button>
+            <button id="capture-button" type="button">Capture</button>
+          </div>
+          <div class="button-row">
+            <button id="start-live-view-button" class="ghost" type="button">Start live view</button>
+            <button id="stop-live-view-button" class="ghost" type="button">Stop live view</button>
+          </div>
+          <form class="capture-form" id="capture-form">
+            <label for="output-dir">Capture output directory</label>
+            <input
+              id="output-dir"
+              name="output-dir"
+              type="text"
+              spellcheck="false"
+              value="/tmp/das-booth-captures"
+            />
+            <label class="checkbox">
+              <input id="capture-autofocus" type="checkbox" checked />
+              <span>Run autofocus before capture</span>
+            </label>
+            <label class="checkbox">
+              <input id="allow-autofocus-failure" type="checkbox" checked />
+              <span>Allow capture when autofocus returns AF_NG</span>
+            </label>
+          </form>
+        </article>
+
+        <article class="panel preview-panel">
+          <div class="panel-heading">
+            <h2>Live preview</h2>
+            <p class="mini-copy" id="preview-caption">Live view inactive.</p>
+          </div>
+          <div class="preview-frame">
+            <img id="preview-image" alt="Live camera preview" hidden />
+            <div id="preview-placeholder" class="preview-placeholder">
+              Start live view to request EVF frames from the bridge.
+            </div>
+          </div>
+        </article>
+
+        <article class="panel capture-panel">
+          <div class="panel-heading">
+            <h2>Last capture</h2>
+            <p class="mini-copy" id="last-capture-meta">No capture recorded yet.</p>
+          </div>
+          <div class="preview-frame capture-frame">
+            <img id="last-capture-image" alt="Last captured frame" hidden />
+            <div id="last-capture-placeholder" class="preview-placeholder">
+              The bridge will expose the most recent saved file here after a successful capture.
+            </div>
+          </div>
+          <dl class="facts compact">
+            <div>
+              <dt>Saved path</dt>
+              <dd id="last-capture-path">-</dd>
+            </div>
+            <div>
+              <dt>Result</dt>
+              <dd id="last-capture-detail">Waiting for capture data.</dd>
+            </div>
+          </dl>
+        </article>
+
+        <article class="panel mappings-panel">
+          <div class="panel-heading">
+            <h2>Input mappings</h2>
+            <p class="mini-copy">Loaded from the repo config through the local bridge API.</p>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Input</th>
+                  <th>Action</th>
+                  <th>Source</th>
+                </tr>
+              </thead>
+              <tbody id="mappings-body">
+                <tr>
+                  <td colspan="3">Loading mappings…</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

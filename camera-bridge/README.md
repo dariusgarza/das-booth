@@ -100,13 +100,16 @@ Current known macOS behavior:
 Implemented endpoints:
 
 - `GET /health`
+- `GET /input-mappings`
 - `GET /camera`
 - `GET /camera/live-view`
 - `POST /camera/live-view/start`
 - `GET /camera/live-view/frame`
 - `POST /camera/live-view/stop`
+- `POST /camera/focus`
 - `POST /camera/capture`
 - `GET /camera/last-capture`
+- `GET /camera/last-capture/file`
 
 Default bind:
 
@@ -142,10 +145,20 @@ Example live-view frame request:
 curl http://127.0.0.1:8787/camera/live-view/frame --output /tmp/das-booth-live-view.jpg
 ```
 
+Example focus request:
+
+```bash
+curl -X POST http://127.0.0.1:8787/camera/focus \
+  -H 'Content-Type: application/json' \
+  -d '{"autofocusTimeoutSeconds":5}'
+```
+
 `GET /camera/live-view` returns the current live-view session status.
 `POST /camera/live-view/start` keeps a camera session open for preview.
 `GET /camera/live-view/frame` downloads one JPEG EVF frame from the active live-view session.
 `POST /camera/live-view/stop` tears the live-view session down cleanly.
+`POST /camera/focus` runs autofocus without triggering still capture.
+`GET /input-mappings` returns the current normalized input mapping config for the Phase 3 web UI.
 
 Supported JSON request fields for `POST /camera/capture`:
 
@@ -158,6 +171,7 @@ Supported JSON request fields for `POST /camera/capture`:
 - `captureTimeoutSeconds`
 
 `GET /camera/last-capture` returns the last successful capture held in server memory for the current process lifetime.
+`GET /camera/last-capture/file` streams the most recent saved file when it is still present on disk.
 
 If you want strict autofocus-only behavior from the CLI or app host, use:
 

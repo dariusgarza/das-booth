@@ -8,7 +8,8 @@ struct ApiServerOptions {
   std::string host = "127.0.0.1";
   int port = 8787;
   std::string default_output_directory = "/tmp/das-booth-captures";
-  int camera_discovery_seconds = 3;
+  std::string input_mappings_path = "config/input-mappings.json";
+  int camera_discovery_seconds = 10;
 };
 
 class CameraApiServer {

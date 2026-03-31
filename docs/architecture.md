@@ -52,7 +52,7 @@ The bridge is the source of truth for camera state. UI code does not link to Can
 
 ### `web-ui`
 
-Deferred until Phase 3. It will be responsible for:
+Phase 3 browser surface responsible for:
 - showing bridge connection state
 - preview display
 - focus and capture controls
@@ -86,16 +86,15 @@ No persistent service is required yet.
 Current implemented API:
 
 - `GET /health`
+- `GET /input-mappings`
 - `GET /camera`
 - `GET /camera/live-view`
 - `POST /camera/live-view/start`
 - `GET /camera/live-view/frame`
 - `POST /camera/live-view/stop`
+- `POST /camera/focus`
 - `POST /camera/capture`
 - `GET /camera/last-capture`
-
-Deferred until later:
-
-- `POST /camera/focus`
+- `GET /camera/last-capture/file`
 
 This API should stay narrow and boring, and on macOS it should run on the signed non-sandbox app-host path rather than the plain CLI host.

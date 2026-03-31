@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -61,6 +62,8 @@ using Clock = std::chrono::steady_clock;
 
 std::atomic<bool> g_camera_added {false};
 thread_local const std::function<void(const BridgeDiagnostic&)>* g_diagnostic_callback = nullptr;
+std::mutex g_sdk_mutex;
+int g_sdk_ref_count = 0;
 
 template <typename T>
 void ReleaseRef(T& ref) {
@@ -108,6 +111,29 @@ std::string FormatElapsed(Clock::duration duration) {
   return std::to_string(milliseconds) + " ms";
 }
 
+bool IsBrowserRenderableCapturePath(const std::filesystem::path& path) {
+  std::string extension = path.extension().string();
+  std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char character) {
+    return static_cast<char>(std::tolower(character));
+  });
+  return extension == ".jpg" || extension == ".jpeg" || extension == ".png" || extension == ".gif" ||
+         extension == ".webp";
+}
+
+void RememberSavedCapture(CaptureResult& result, const std::filesystem::path& path) {
+  const std::string saved_path = path.string();
+  result.saved_paths.push_back(saved_path);
+
+  if (result.saved_path.empty()) {
+    result.saved_path = saved_path;
+    return;
+  }
+
+  if (!IsBrowserRenderableCapturePath(result.saved_path) && IsBrowserRenderableCapturePath(path)) {
+    result.saved_path = saved_path;
+  }
+}
+
 template <typename ResultT>
 void AddDiagnostic(ResultT& result,
                    std::string step,
@@ -126,16 +152,35 @@ void AddDiagnostic(ResultT& result,
 class SdkLifetime {
  public:
   ~SdkLifetime() {
-    if (initialized_) {
+    if (!initialized_) {
+      return;
+    }
+
+    std::lock_guard<std::mutex> lock(g_sdk_mutex);
+    if (g_sdk_ref_count > 0) {
+      --g_sdk_ref_count;
+    }
+    if (g_sdk_ref_count == 0) {
       EdsTerminateSDK();
     }
   }
 
   void MarkInitialized() { initialized_ = true; }
+  void ReleaseOwnership() { initialized_ = false; }
 
  private:
   bool initialized_ = false;
 };
+
+void ReleaseSdkReference() {
+  std::lock_guard<std::mutex> lock(g_sdk_mutex);
+  if (g_sdk_ref_count > 0) {
+    --g_sdk_ref_count;
+  }
+  if (g_sdk_ref_count == 0) {
+    EdsTerminateSDK();
+  }
+}
 
 class SessionLifetime {
  public:
@@ -264,16 +309,26 @@ bool MaybeExtendShutdownTimer(ResultT& result, EventState& state, EdsCameraRef c
 
 template <typename ResultT>
 bool InitializeSdk(ResultT& result, SdkLifetime& sdk_lifetime) {
-  const EdsError error = EdsInitializeSDK();
-  if (error != EDS_ERR_OK) {
-    AddDiagnostic(result, "EdsInitializeSDK", "failed to initialize Canon EDSDK", error);
-    result.status = "error";
-    result.detail = "failed to initialize Canon EDSDK: " + FormatError(error);
-    return false;
+  {
+    std::lock_guard<std::mutex> lock(g_sdk_mutex);
+    if (g_sdk_ref_count == 0) {
+      const EdsError error = EdsInitializeSDK();
+      if (error != EDS_ERR_OK) {
+        AddDiagnostic(result, "EdsInitializeSDK", "failed to initialize Canon EDSDK", error);
+        result.status = "error";
+        result.detail = "failed to initialize Canon EDSDK: " + FormatError(error);
+        return false;
+      }
+
+      g_sdk_ref_count = 1;
+      AddDiagnostic(result, "EdsInitializeSDK", "initialized Canon EDSDK");
+    } else {
+      ++g_sdk_ref_count;
+      AddDiagnostic(result, "EdsInitializeSDK", "reused initialized Canon EDSDK");
+    }
   }
 
   sdk_lifetime.MarkInitialized();
-  AddDiagnostic(result, "EdsInitializeSDK", "initialized Canon EDSDK");
 
   g_camera_added.store(false);
   const EdsError camera_added_error = EdsSetCameraAddedHandler(HandleCameraAdded, nullptr);
@@ -285,6 +340,23 @@ bool InitializeSdk(ResultT& result, SdkLifetime& sdk_lifetime) {
 
   PumpLocalEvents(1.0);
   AddDiagnostic(result, "EventLoop", "processed local event loop for 1.0 second after SDK init");
+  return true;
+}
+
+template <typename ResultT>
+bool AcquirePersistentSdkReference(ResultT& result, bool& active_flag) {
+  if (active_flag) {
+    AddDiagnostic(result, "EdsInitializeSDK", "reused initialized Canon EDSDK");
+    return true;
+  }
+
+  SdkLifetime sdk_lifetime;
+  if (!InitializeSdk(result, sdk_lifetime)) {
+    return false;
+  }
+
+  sdk_lifetime.ReleaseOwnership();
+  active_flag = true;
   return true;
 }
 
@@ -651,6 +723,13 @@ bool WaitForTransferRequest(ResultT& result,
   return false;
 }
 
+std::vector<EdsDirectoryItemRef> TakePendingTransfers(EventState& state) {
+  std::lock_guard<std::mutex> lock(state.mutex);
+  std::vector<EdsDirectoryItemRef> transfers;
+  transfers.swap(state.pending_transfers);
+  return transfers;
+}
+
 std::filesystem::path MakeUniqueDestination(const std::filesystem::path& output_directory,
                                             const std::string& filename) {
   const std::filesystem::path requested = output_directory / filename;
@@ -670,8 +749,7 @@ std::filesystem::path MakeUniqueDestination(const std::filesystem::path& output_
   return output_directory / (stem + "-overflow" + extension);
 }
 
-template <typename ResultT>
-bool DownloadDirectoryItem(ResultT& result,
+bool DownloadDirectoryItem(CaptureResult& result,
                            EdsDirectoryItemRef directory_item,
                            const std::filesystem::path& output_directory) {
   EdsDirectoryItemInfo item_info {};
@@ -725,7 +803,63 @@ bool DownloadDirectoryItem(ResultT& result,
   AddDiagnostic(result, "EdsDownloadComplete", "finalized captured file download");
 
   ReleaseRef(stream);
-  result.saved_path = destination.string();
+  RememberSavedCapture(result, destination);
+  return true;
+}
+
+bool DownloadAllTransferredItems(CaptureResult& result,
+                                 EventState& state,
+                                 EdsCameraRef camera,
+                                 int timeout_seconds,
+                                 const std::filesystem::path& output_directory) {
+  EdsDirectoryItemRef directory_item = nullptr;
+  if (!WaitForTransferRequest(result, state, camera, timeout_seconds, directory_item)) {
+    return false;
+  }
+
+  {
+    RefLifetime<EdsDirectoryItemRef> directory_item_lifetime(directory_item);
+    if (!DownloadDirectoryItem(result, directory_item, output_directory)) {
+      return false;
+    }
+  }
+
+  auto additional_transfer_deadline = Clock::now() + std::chrono::milliseconds(1200);
+  while (Clock::now() < additional_transfer_deadline) {
+    if (!PumpSdkEvents(result, 0.1)) {
+      return false;
+    }
+    if (!MaybeExtendShutdownTimer(result, state, camera)) {
+      return false;
+    }
+
+    auto pending_transfers = TakePendingTransfers(state);
+    if (pending_transfers.empty()) {
+      continue;
+    }
+
+    AddDiagnostic(result,
+                  "kEdsObjectEvent_DirItemRequestTransfer",
+                  "received " + std::to_string(pending_transfers.size()) +
+                      " additional transfer request(s) for the same capture");
+
+    for (auto& pending_transfer : pending_transfers) {
+      RefLifetime<EdsDirectoryItemRef> pending_transfer_lifetime(pending_transfer);
+      if (!DownloadDirectoryItem(result, pending_transfer, output_directory)) {
+        return false;
+      }
+    }
+
+    additional_transfer_deadline = Clock::now() + std::chrono::milliseconds(1200);
+  }
+
+  if (result.saved_paths.size() > 1) {
+    AddDiagnostic(result,
+                  "Capture",
+                  "downloaded " + std::to_string(result.saved_paths.size()) +
+                      " file(s) for the same capture; preferred preview path is " + result.saved_path);
+  }
+
   return true;
 }
 
@@ -980,6 +1114,79 @@ DetectionResult EdsdkBridge::probe(bool watch_for_camera, int watch_seconds) con
   return result;
 }
 
+EdsdkSdkKeepAlive::EdsdkSdkKeepAlive() = default;
+
+EdsdkSdkKeepAlive::~EdsdkSdkKeepAlive() {
+  if (!active_) {
+    return;
+  }
+
+  ReleaseSdkReference();
+}
+
+SdkSessionResult EdsdkSdkKeepAlive::start() {
+  SdkSessionResult result;
+  if (active_) {
+    result.ok = true;
+    result.status = "sdk_ready";
+    result.detail = "Canon EDSDK keepalive is already active";
+    return result;
+  }
+
+  if (!AcquirePersistentSdkReference(result, active_)) {
+    return result;
+  }
+
+  result.ok = true;
+  result.status = "sdk_ready";
+  result.detail = "Canon EDSDK keepalive is active";
+  return result;
+}
+
+FocusResult EdsdkBridge::focus_camera(const FocusRequest& request) const {
+  FocusResult result;
+  const ScopedDiagnosticCallback diagnostic_callback(request.diagnostic_callback);
+
+  SdkLifetime sdk_lifetime;
+  if (!InitializeSdk(result, sdk_lifetime)) {
+    return result;
+  }
+
+  CameraSelection selection;
+  if (!SelectCamera(result, request.camera_index, request.camera_discovery_seconds, selection)) {
+    if (selection.detected_count == 0) {
+      result.ok = false;
+      result.status = "disconnected";
+      result.detail = "cannot focus without a detected camera";
+      AddDiagnostic(result, "Autofocus", "focus aborted because no camera was detected");
+    }
+    return result;
+  }
+
+  RefLifetime<EdsCameraRef> camera_lifetime(selection.camera);
+  result.camera = selection.info;
+  EventState event_state;
+
+  if (!RegisterCaptureHandlers(result, event_state, selection.camera)) {
+    return result;
+  }
+
+  SessionLifetime session_lifetime(selection.camera);
+  if (!OpenSession(result, selection.camera, session_lifetime)) {
+    return result;
+  }
+
+  if (!TriggerAutofocus(
+          result, event_state, selection.camera, request.autofocus_timeout_seconds, false)) {
+    return result;
+  }
+
+  result.ok = true;
+  result.status = "focused";
+  result.detail = "completed autofocus for " + result.camera.device_description;
+  return result;
+}
+
 CaptureResult EdsdkBridge::capture_photo(const CaptureRequest& request) const {
   CaptureResult result;
   const ScopedDiagnosticCallback diagnostic_callback(request.diagnostic_callback);
@@ -1046,15 +1253,8 @@ CaptureResult EdsdkBridge::capture_photo(const CaptureRequest& request) const {
                 "triggered still capture in " +
                     FormatElapsed(Clock::now() - take_picture_started_at));
 
-  EdsDirectoryItemRef directory_item = nullptr;
-  if (!WaitForTransferRequest(
-          result, event_state, selection.camera, request.capture_timeout_seconds, directory_item)) {
-    return result;
-  }
-  RefLifetime<EdsDirectoryItemRef> directory_item_lifetime(directory_item);
-
-  const bool downloaded = DownloadDirectoryItem(result, directory_item, output_directory);
-  if (!downloaded) {
+  if (!DownloadAllTransferredItems(
+          result, event_state, selection.camera, request.capture_timeout_seconds, output_directory)) {
     return result;
   }
 
@@ -1087,15 +1287,9 @@ LiveViewStartResult EdsdkLiveViewSession::start(const LiveViewStartRequest& requ
 
   destroy_session_locked();
 
-  const EdsError initialize_error = EdsInitializeSDK();
-  if (initialize_error != EDS_ERR_OK) {
-    AddDiagnostic(result, "EdsInitializeSDK", "failed to initialize Canon EDSDK", initialize_error);
-    result.status = "error";
-    result.detail = "failed to initialize Canon EDSDK: " + FormatError(initialize_error);
+  if (!AcquirePersistentSdkReference(result, impl_->sdk_initialized)) {
     return result;
   }
-  impl_->sdk_initialized = true;
-  AddDiagnostic(result, "EdsInitializeSDK", "initialized Canon EDSDK for live view");
 
   g_camera_added.store(false);
   const EdsError camera_added_error = EdsSetCameraAddedHandler(HandleCameraAdded, nullptr);
@@ -1183,6 +1377,31 @@ LiveViewFrameResult EdsdkLiveViewSession::download_frame() {
   return result;
 }
 
+FocusResult EdsdkLiveViewSession::focus_camera(const FocusRequest& request) {
+  FocusResult result;
+  const ScopedDiagnosticCallback diagnostic_callback(request.diagnostic_callback);
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+
+  if (!impl_->live_view_enabled || impl_->camera == nullptr) {
+    result.status = "inactive";
+    result.detail = "live view is not active";
+    AddDiagnostic(result, "LiveView", "focus request rejected because live view is inactive");
+    return result;
+  }
+
+  result.camera = impl_->camera_info;
+  ResetEventState(impl_->event_state);
+  if (!TriggerAutofocus(
+          result, impl_->event_state, impl_->camera, request.autofocus_timeout_seconds, false)) {
+    return result;
+  }
+
+  result.ok = true;
+  result.status = "focused";
+  result.detail = "completed autofocus for " + result.camera.device_description;
+  return result;
+}
+
 CaptureResult EdsdkLiveViewSession::capture_photo(const CaptureRequest& request) {
   CaptureResult result;
   const ScopedDiagnosticCallback diagnostic_callback(request.diagnostic_callback);
@@ -1233,15 +1452,11 @@ CaptureResult EdsdkLiveViewSession::capture_photo(const CaptureRequest& request)
                     "triggered still capture from live view session in " +
                         FormatElapsed(Clock::now() - take_picture_started_at));
 
-      EdsDirectoryItemRef directory_item = nullptr;
-      if (WaitForTransferRequest(
-              result, impl_->event_state, impl_->camera, request.capture_timeout_seconds, directory_item)) {
-        RefLifetime<EdsDirectoryItemRef> directory_item_lifetime(directory_item);
-        if (DownloadDirectoryItem(result, directory_item, output_directory)) {
-          result.ok = true;
-          result.status = "captured";
-          result.detail = "captured photo to " + result.saved_path;
-        }
+      if (DownloadAllTransferredItems(
+              result, impl_->event_state, impl_->camera, request.capture_timeout_seconds, output_directory)) {
+        result.ok = true;
+        result.status = "captured";
+        result.detail = "captured photo to " + result.saved_path;
       }
     }
   }
@@ -1338,7 +1553,7 @@ void EdsdkLiveViewSession::destroy_session_locked() {
   ReleaseRef(impl_->camera);
 
   if (impl_->sdk_initialized) {
-    EdsTerminateSDK();
+    ReleaseSdkReference();
   }
 
   impl_->sdk_initialized = false;

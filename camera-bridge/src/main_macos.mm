@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -36,6 +37,10 @@ void PrintUsage(std::ostream& stream) {
   stream << "  camera-bridge-app\n";
   stream << "  camera-bridge-app --watch <seconds>\n";
   stream << "  camera-bridge-app probe [--watch <seconds>]\n";
+  stream << "  camera-bridge-app focus [--camera-index <index>] [--discovery-seconds <seconds>]\n";
+  stream << "                         [--autofocus-timeout <seconds>]\n";
+  stream << "  camera-bridge-app snapshot --output-file <path> [--camera-index <index>]\n";
+  stream << "                             [--discovery-seconds <seconds>]\n";
   stream << "  camera-bridge-app capture --output-dir <path> [--camera-index <index>] [--skip-autofocus]\n";
   stream << "                            [--strict-autofocus] [--discovery-seconds <seconds>]\n";
   stream << "                            [--autofocus-timeout <seconds>]\n";
@@ -43,6 +48,18 @@ void PrintUsage(std::ostream& stream) {
   stream << "  camera-bridge-app serve [--host <ipv4>] [--port <port>] [--output-dir <path>]\n";
   stream << "                          [--discovery-seconds <seconds>]\n";
 }
+
+struct SnapshotRequest {
+  std::string output_file;
+  int camera_index = 0;
+  int camera_discovery_seconds = 10;
+};
+
+struct FocusCliRequest {
+  int camera_index = 0;
+  int camera_discovery_seconds = 10;
+  int autofocus_timeout_seconds = 5;
+};
 
 bool ParsePositiveInt(const char* value, const char* flag, int& out_value) {
   const long parsed = std::strtol(value, nullptr, 10);
@@ -165,6 +182,83 @@ bool ParseCaptureArgs(int argc, char* argv[], int start_index, CaptureRequest& r
   return true;
 }
 
+bool ParseSnapshotArgs(int argc, char* argv[], int start_index, SnapshotRequest& request) {
+  for (int index = start_index; index < argc; ++index) {
+    const std::string arg = argv[index];
+    if (arg == "--output-file") {
+      if (index + 1 >= argc) {
+        std::cerr << "--output-file requires a path\n";
+        return false;
+      }
+      request.output_file = argv[++index];
+      continue;
+    }
+
+    if (arg == "--camera-index") {
+      if (index + 1 >= argc || !ParseNonNegativeInt(argv[index + 1], "--camera-index", request.camera_index)) {
+        return false;
+      }
+      ++index;
+      continue;
+    }
+
+    if (arg == "--discovery-seconds") {
+      if (index + 1 >= argc ||
+          !ParsePositiveInt(argv[index + 1], "--discovery-seconds", request.camera_discovery_seconds)) {
+        return false;
+      }
+      ++index;
+      continue;
+    }
+
+    std::cerr << "unknown snapshot argument: " << arg << '\n';
+    return false;
+  }
+
+  if (request.output_file.empty()) {
+    std::cerr << "snapshot requires --output-file <path>\n";
+    return false;
+  }
+
+  return true;
+}
+
+bool ParseFocusArgs(int argc, char* argv[], int start_index, FocusCliRequest& request) {
+  for (int index = start_index; index < argc; ++index) {
+    const std::string arg = argv[index];
+    if (arg == "--camera-index") {
+      if (index + 1 >= argc || !ParseNonNegativeInt(argv[index + 1], "--camera-index", request.camera_index)) {
+        return false;
+      }
+      ++index;
+      continue;
+    }
+
+    if (arg == "--discovery-seconds") {
+      if (index + 1 >= argc ||
+          !ParsePositiveInt(argv[index + 1], "--discovery-seconds", request.camera_discovery_seconds)) {
+        return false;
+      }
+      ++index;
+      continue;
+    }
+
+    if (arg == "--autofocus-timeout") {
+      if (index + 1 >= argc ||
+          !ParsePositiveInt(argv[index + 1], "--autofocus-timeout", request.autofocus_timeout_seconds)) {
+        return false;
+      }
+      ++index;
+      continue;
+    }
+
+    std::cerr << "unknown focus argument: " << arg << '\n';
+    return false;
+  }
+
+  return true;
+}
+
 bool ParseServeArgs(int argc, char* argv[], int start_index, ApiServerOptions& options) {
   for (int index = start_index; index < argc; ++index) {
     const std::string arg = argv[index];
@@ -248,6 +342,23 @@ void PrintResult(std::ostream& stream, const CaptureResult& result) {
          << " (" << result.camera.port_name
          << ", subtype=" << result.camera.device_sub_type << ")\n";
   stream << "saved path: " << result.saved_path << '\n';
+}
+
+void PrintResult(std::ostream& stream, const FocusResult& result) {
+  if (!result.ok) {
+    stream << "camera status: " << (result.status.empty() ? "error" : result.status) << '\n';
+    stream << result.detail << '\n';
+    PrintDiagnostics(stream, result.diagnostics);
+    return;
+  }
+
+  stream << "camera status: " << result.status << '\n';
+  stream << result.detail << '\n';
+  PrintDiagnostics(stream, result.diagnostics);
+  stream << "camera: "
+         << result.camera.device_description
+         << " (" << result.camera.port_name
+         << ", subtype=" << result.camera.device_sub_type << ")\n";
 }
 
 }  // namespace
@@ -339,6 +450,132 @@ int main(int argc, char* argv[]) {
         PrintResult(log_file, result);
       }
       return result.ok ? 0 : 1;
+    }
+
+    if (std::string(argv[1]) == "focus") {
+      FocusCliRequest request;
+      if (!ParseFocusArgs(argc, argv, 2, request)) {
+        PrintUsage(std::cerr);
+        if (log_file.is_open()) {
+          PrintUsage(log_file);
+        }
+        return 2;
+      }
+
+      std::cout << "camera-bridge-app: initializing Canon EDSDK\n";
+      if (log_file.is_open()) {
+        log_file << "camera-bridge-app: initializing Canon EDSDK\n";
+      }
+
+      FocusRequest focus_request;
+      focus_request.camera_index = request.camera_index;
+      focus_request.camera_discovery_seconds = request.camera_discovery_seconds;
+      focus_request.autofocus_timeout_seconds = request.autofocus_timeout_seconds;
+      focus_request.diagnostic_callback = [&log_file](const BridgeDiagnostic& diagnostic) {
+        PrintLiveDiagnostic(std::cerr, diagnostic);
+        if (log_file.is_open()) {
+          PrintLiveDiagnostic(log_file, diagnostic);
+        }
+      };
+
+      const FocusResult result = bridge.focus_camera(focus_request);
+      PrintResult(std::cout, result);
+      if (log_file.is_open()) {
+        PrintResult(log_file, result);
+      }
+      return result.ok ? 0 : 1;
+    }
+
+    if (std::string(argv[1]) == "snapshot") {
+      SnapshotRequest request;
+      if (!ParseSnapshotArgs(argc, argv, 2, request)) {
+        PrintUsage(std::cerr);
+        if (log_file.is_open()) {
+          PrintUsage(log_file);
+        }
+        return 2;
+      }
+
+      std::cout << "camera-bridge-app: initializing Canon EDSDK for live-view snapshot\n";
+      std::cout << "camera-bridge-app: writing snapshot to " << request.output_file << '\n';
+      if (log_file.is_open()) {
+        log_file << "camera-bridge-app: initializing Canon EDSDK for live-view snapshot\n";
+        log_file << "camera-bridge-app: writing snapshot to " << request.output_file << '\n';
+      }
+
+      LiveViewStartRequest live_view_request;
+      live_view_request.camera_index = request.camera_index;
+      live_view_request.camera_discovery_seconds = request.camera_discovery_seconds;
+      live_view_request.diagnostic_callback = [&log_file](const BridgeDiagnostic& diagnostic) {
+        PrintLiveDiagnostic(std::cerr, diagnostic);
+        if (log_file.is_open()) {
+          PrintLiveDiagnostic(log_file, diagnostic);
+        }
+      };
+
+      EdsdkLiveViewSession session;
+      const LiveViewStartResult start_result = session.start(live_view_request);
+      if (!start_result.ok) {
+        std::cerr << start_result.detail << '\n';
+        PrintDiagnostics(std::cerr, start_result.diagnostics);
+        if (log_file.is_open()) {
+          log_file << start_result.detail << '\n';
+          PrintDiagnostics(log_file, start_result.diagnostics);
+        }
+        session.stop();
+        return 1;
+      }
+
+      const LiveViewFrameResult frame_result = session.download_frame();
+      if (!frame_result.ok) {
+        std::cerr << frame_result.detail << '\n';
+        PrintDiagnostics(std::cerr, frame_result.diagnostics);
+        if (log_file.is_open()) {
+          log_file << frame_result.detail << '\n';
+          PrintDiagnostics(log_file, frame_result.diagnostics);
+        }
+        session.stop();
+        return 1;
+      }
+
+      std::error_code fs_error;
+      const std::filesystem::path output_path = std::filesystem::absolute(request.output_file, fs_error);
+      if (fs_error) {
+        std::cerr << "failed to resolve output file path: " << fs_error.message() << '\n';
+        session.stop();
+        return 1;
+      }
+
+      std::filesystem::create_directories(output_path.parent_path(), fs_error);
+      if (fs_error) {
+        std::cerr << "failed to create snapshot directory: " << fs_error.message() << '\n';
+        session.stop();
+        return 1;
+      }
+
+      std::ofstream output_file(output_path, std::ios::binary | std::ios::trunc);
+      if (!output_file.is_open()) {
+        std::cerr << "failed to open snapshot output file\n";
+        session.stop();
+        return 1;
+      }
+      output_file.write(reinterpret_cast<const char*>(frame_result.jpeg_bytes.data()),
+                        static_cast<std::streamsize>(frame_result.jpeg_bytes.size()));
+      output_file.close();
+
+      const LiveViewStopResult stop_result = session.stop();
+      if (!stop_result.ok) {
+        PrintDiagnostics(std::cerr, stop_result.diagnostics);
+        if (log_file.is_open()) {
+          PrintDiagnostics(log_file, stop_result.diagnostics);
+        }
+      }
+
+      std::cout << "saved path: " << output_path.string() << '\n';
+      if (log_file.is_open()) {
+        log_file << "saved path: " << output_path.string() << '\n';
+      }
+      return 0;
     }
 
     if (std::string(argv[1]) == "serve") {
