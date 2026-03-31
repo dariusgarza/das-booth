@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "edsdk_bridge.hpp"
+#include "normalized_actions.hpp"
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -35,12 +36,14 @@
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <termios.h>
 #include <unistd.h>
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <termios.h>
 #include <unistd.h>
 #endif
 
@@ -119,6 +122,45 @@ void PumpHostEvents(double seconds) {
   (void)seconds;
 #endif
 }
+
+#ifndef _WIN32
+class ScopedTerminalMode {
+ public:
+  ~ScopedTerminalMode() {
+    if (active_) {
+      tcsetattr(STDIN_FILENO, TCSANOW, &original_);
+    }
+  }
+
+  bool Enable(std::string& error_detail) {
+    if (!isatty(STDIN_FILENO)) {
+      error_detail = "stdin is not a tty";
+      return false;
+    }
+
+    if (tcgetattr(STDIN_FILENO, &original_) != 0) {
+      error_detail = "failed to read terminal mode";
+      return false;
+    }
+
+    termios raw_mode = original_;
+    raw_mode.c_lflag &= static_cast<tcflag_t>(~(ICANON | ECHO));
+    raw_mode.c_cc[VMIN] = 0;
+    raw_mode.c_cc[VTIME] = 1;
+    if (tcsetattr(STDIN_FILENO, TCSANOW, &raw_mode) != 0) {
+      error_detail = "failed to enable raw terminal mode";
+      return false;
+    }
+
+    active_ = true;
+    return true;
+  }
+
+ private:
+  bool active_ = false;
+  termios original_ {};
+};
+#endif
 
 std::string EscapeJson(std::string_view input) {
   std::string escaped;
@@ -239,6 +281,65 @@ std::string FocusJson(const FocusResult& result) {
          << "\"camera\":" << CameraJson(result.camera) << ','
          << "\"diagnostics\":" << DiagnosticsJson(result.diagnostics)
          << '}';
+  return stream.str();
+}
+
+std::string ActionExecutionJson(const ActionExecutionResult& result) {
+  std::ostringstream stream;
+  stream << '{'
+         << "\"ok\":" << (result.ok ? "true" : "false") << ','
+         << "\"actionType\":\"" << EscapeJson(NormalizedActionTypeName(result.action.type)) << "\","
+         << "\"status\":\"" << EscapeJson(result.status) << "\","
+         << "\"detail\":\"" << EscapeJson(result.detail) << "\"";
+
+  if (result.action.type == NormalizedActionType::Capture) {
+    stream << ",\"capture\":" << CaptureJson(result.capture_result);
+  } else if (result.action.type == NormalizedActionType::Focus) {
+    stream << ",\"focus\":" << FocusJson(result.focus_result);
+  }
+
+  stream << '}';
+  return stream.str();
+}
+
+std::string TriggerInputJson(std::string_view input,
+                             const std::vector<InputMapping>& mappings,
+                             const std::vector<ActionExecutionResult>& results) {
+  std::ostringstream stream;
+  const bool ok = std::all_of(results.begin(), results.end(), [](const ActionExecutionResult& result) {
+    return result.ok;
+  });
+
+  std::string detail;
+  if (results.empty()) {
+    detail = "no action results were produced";
+  } else if (results.size() == 1) {
+    detail = results.front().detail;
+  } else {
+    detail = "executed " + std::to_string(results.size()) + " mapping(s) for " + std::string(input);
+  }
+
+  stream << '{'
+         << "\"ok\":" << (ok ? "true" : "false") << ','
+         << "\"input\":\"" << EscapeJson(input) << "\","
+         << "\"detail\":\"" << EscapeJson(detail) << "\","
+         << "\"mappingIds\":[";
+
+  for (std::size_t index = 0; index < mappings.size(); ++index) {
+    if (index > 0) {
+      stream << ',';
+    }
+    stream << "\"" << EscapeJson(mappings[index].id) << "\"";
+  }
+
+  stream << "],\"results\":[";
+  for (std::size_t index = 0; index < results.size(); ++index) {
+    if (index > 0) {
+      stream << ',';
+    }
+    stream << ActionExecutionJson(results[index]);
+  }
+  stream << "]}";
   return stream.str();
 }
 
@@ -604,6 +705,119 @@ std::string GuessContentType(const std::filesystem::path& path) {
   return "application/octet-stream";
 }
 
+void RememberCaptureState(CaptureState& capture_state,
+                          std::mutex& capture_mutex,
+                          const CaptureResult& result) {
+  if (!result.ok) {
+    return;
+  }
+
+  std::lock_guard<std::mutex> lock(capture_mutex);
+  capture_state.has_capture = true;
+  capture_state.last_result = result;
+}
+
+std::optional<std::string> NormalizeStdinInput(char character) {
+  if (character == ' ') {
+    return "KEY_SPACE";
+  }
+  if (character == '\n' || character == '\r') {
+    return "KEY_ENTER";
+  }
+
+  return std::nullopt;
+}
+
+void PrintInputActionResult(const InputMapping& mapping, const ActionExecutionResult& result) {
+  std::cout << "camera-bridge: input mapping " << mapping.id << ' '
+            << (result.ok ? "completed" : "failed")
+            << " status=" << (result.status.empty() ? "unknown" : result.status);
+  if (!result.detail.empty()) {
+    std::cout << " detail=" << result.detail;
+  }
+  if (result.capture_result.ok && !result.capture_result.saved_path.empty()) {
+    std::cout << " savedPath=" << result.capture_result.saved_path;
+  }
+  std::cout << '\n';
+}
+
+void RunStdinInputLoop(const ApiServerOptions& options,
+                       const EdsdkBridge& bridge,
+                       EdsdkLiveViewSession& live_view_session,
+                       CaptureState& capture_state,
+                       std::mutex& capture_mutex,
+                       std::mutex& action_mutex) {
+#ifdef _WIN32
+  (void)options;
+  (void)bridge;
+  (void)live_view_session;
+  (void)capture_state;
+  (void)capture_mutex;
+  (void)action_mutex;
+  std::cerr << "camera-bridge: stdin input is not implemented on Windows\n";
+#else
+  ScopedTerminalMode terminal_mode;
+  std::string error_detail;
+  if (!terminal_mode.Enable(error_detail)) {
+    std::cerr << "camera-bridge: stdin input disabled: " << error_detail << '\n';
+    return;
+  }
+
+  std::cout << "camera-bridge: stdin keyboard input enabled (space => KEY_SPACE, return => KEY_ENTER)\n";
+
+  while (!g_should_stop.load()) {
+    char character = 0;
+    const ssize_t received = read(STDIN_FILENO, &character, 1);
+    if (received == 0) {
+      continue;
+    }
+    if (received < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      std::cerr << "camera-bridge: stdin input read failed: " << std::strerror(errno) << '\n';
+      return;
+    }
+
+    const std::optional<std::string> input_id = NormalizeStdinInput(character);
+    if (!input_id.has_value()) {
+      continue;
+    }
+
+    InputMappingsConfig config;
+    if (!LoadInputMappings(options.input_mappings_path,
+                           options.default_output_directory,
+                           options.camera_discovery_seconds,
+                           config,
+                           error_detail)) {
+      std::cerr << "camera-bridge: failed to load input mappings: " << error_detail << '\n';
+      continue;
+    }
+
+    const std::vector<InputMapping> matches = FindInputMappings(config, *input_id);
+    if (matches.empty()) {
+      std::cout << "camera-bridge: stdin input " << *input_id << " has no enabled mapping\n";
+      continue;
+    }
+
+    for (const InputMapping& mapping : matches) {
+      std::cout << "camera-bridge: stdin input " << *input_id << " -> " << DescribeNormalizedAction(mapping.action)
+                << '\n';
+      ActionExecutionResult result;
+      {
+        std::lock_guard<std::mutex> lock(action_mutex);
+        result = ExecuteNormalizedAction(
+            mapping.action, bridge, live_view_session, [](const BridgeDiagnostic& diagnostic) {
+              PrintLiveDiagnostic(diagnostic);
+            });
+      }
+      RememberCaptureState(capture_state, capture_mutex, result.capture_result);
+      PrintInputActionResult(mapping, result);
+    }
+  }
+#endif
+}
+
 CaptureRequest CaptureRequestFromBody(std::string_view body, const ApiServerOptions& options) {
   CaptureRequest request;
   request.output_directory =
@@ -644,7 +858,8 @@ HttpResponse HandleRequest(const HttpRequest& request,
                            const EdsdkBridge& bridge,
                            EdsdkLiveViewSession& live_view_session,
                            CaptureState& capture_state,
-                           std::mutex& capture_mutex) {
+                           std::mutex& capture_mutex,
+                           std::mutex& action_mutex) {
   if (request.method == "OPTIONS") {
     return JsonResponse(204, "No Content", "");
   }
@@ -661,28 +876,97 @@ HttpResponse HandleRequest(const HttpRequest& request,
   }
 
   if (request.method == "GET" && request.path == "/input-mappings") {
-    const std::filesystem::path mappings_path = options.input_mappings_path;
-    const std::optional<std::string> mappings_json = ReadTextFile(mappings_path);
-    if (!mappings_json.has_value()) {
+    InputMappingsConfig config;
+    std::string error_detail;
+    if (!LoadInputMappings(options.input_mappings_path,
+                           options.default_output_directory,
+                           options.camera_discovery_seconds,
+                           config,
+                           error_detail)) {
       return JsonResponse(500,
                           "Internal Server Error",
-                          "{\"ok\":false,\"status\":\"error\",\"detail\":\"failed to read input mappings config\"}");
+                          "{\"ok\":false,\"status\":\"error\",\"detail\":\"failed to load input mappings config: " +
+                              EscapeJson(error_detail) + "\"}");
     }
 
     HttpResponse response;
     response.status_code = 200;
     response.status_text = "OK";
     response.content_type = "application/json";
-    response.body = *mappings_json;
+    response.body = InputMappingsConfigJson(config);
     return response;
   }
 
+  if (request.method == "POST" && request.path == "/input/trigger") {
+    const std::optional<std::string> input_id = ExtractJsonString(request.body, "input");
+    if (!input_id.has_value() || input_id->empty()) {
+      return JsonResponse(400,
+                          "Bad Request",
+                          "{\"ok\":false,\"status\":\"bad_request\",\"detail\":\"input is required\"}");
+    }
+
+    InputMappingsConfig config;
+    std::string error_detail;
+    if (!LoadInputMappings(options.input_mappings_path,
+                           options.default_output_directory,
+                           options.camera_discovery_seconds,
+                           config,
+                           error_detail)) {
+      return JsonResponse(500,
+                          "Internal Server Error",
+                          "{\"ok\":false,\"status\":\"error\",\"detail\":\"failed to load input mappings config: " +
+                              EscapeJson(error_detail) + "\"}");
+    }
+
+    const std::vector<InputMapping> mappings = FindInputMappings(config, *input_id);
+    if (mappings.empty()) {
+      return JsonResponse(404,
+                          "Not Found",
+                          "{\"ok\":false,\"status\":\"not_mapped\",\"detail\":\"no enabled mapping exists for input " +
+                              EscapeJson(*input_id) + "\"}");
+    }
+
+    std::vector<ActionExecutionResult> results;
+    results.reserve(mappings.size());
+    {
+      std::lock_guard<std::mutex> lock(action_mutex);
+      for (const InputMapping& mapping : mappings) {
+        ActionExecutionResult result = ExecuteNormalizedAction(
+            mapping.action, bridge, live_view_session, [](const BridgeDiagnostic& diagnostic) {
+              PrintLiveDiagnostic(diagnostic);
+            });
+        RememberCaptureState(capture_state, capture_mutex, result.capture_result);
+        PrintInputActionResult(mapping, result);
+        results.push_back(std::move(result));
+      }
+    }
+
+    const bool ok = std::all_of(results.begin(), results.end(), [](const ActionExecutionResult& result) {
+      return result.ok;
+    });
+    const std::string body = TriggerInputJson(*input_id, mappings, results);
+    if (ok) {
+      return JsonResponse(200, "OK", body);
+    }
+
+    const bool disconnected = std::any_of(results.begin(), results.end(), [](const ActionExecutionResult& result) {
+      return result.status == "disconnected" || result.status == "inactive";
+    });
+    if (disconnected) {
+      return JsonResponse(409, "Conflict", body);
+    }
+
+    return JsonResponse(500, "Internal Server Error", body);
+  }
+
   if (request.method == "GET" && request.path == "/camera") {
+    std::lock_guard<std::mutex> lock(action_mutex);
     const DetectionResult result = bridge.probe(true, options.camera_discovery_seconds);
     return JsonResponse(200, "OK", DetectionJson(result));
   }
 
   if (request.method == "GET" && request.path == "/camera/live-view") {
+    std::lock_guard<std::mutex> lock(action_mutex);
     return JsonResponse(200, "OK", LiveViewStatusJson(live_view_session.status()));
   }
 
@@ -692,6 +976,7 @@ HttpResponse HandleRequest(const HttpRequest& request,
       PrintLiveDiagnostic(diagnostic);
     };
 
+    std::lock_guard<std::mutex> lock(action_mutex);
     const LiveViewStartResult result = live_view_session.start(live_view_request);
     if (result.ok) {
       return JsonResponse(200, "OK", LiveViewStartJson(result));
@@ -705,6 +990,7 @@ HttpResponse HandleRequest(const HttpRequest& request,
   }
 
   if (request.method == "GET" && request.path == "/camera/live-view/frame") {
+    std::lock_guard<std::mutex> lock(action_mutex);
     const LiveViewFrameResult result = live_view_session.download_frame();
     if (result.ok) {
       HttpResponse response;
@@ -733,6 +1019,7 @@ HttpResponse HandleRequest(const HttpRequest& request,
   }
 
   if (request.method == "POST" && request.path == "/camera/live-view/stop") {
+    std::lock_guard<std::mutex> lock(action_mutex);
     const LiveViewStopResult result = live_view_session.stop();
     if (result.ok) {
       return JsonResponse(200, "OK", LiveViewStopJson(result));
@@ -781,81 +1068,47 @@ HttpResponse HandleRequest(const HttpRequest& request,
   }
 
   if (request.method == "POST" && request.path == "/camera/focus") {
-    FocusRequest focus_request = FocusRequestFromBody(request.body, options);
-    focus_request.diagnostic_callback = [](const BridgeDiagnostic& diagnostic) {
-      PrintLiveDiagnostic(diagnostic);
-    };
-    const LiveViewStatus live_view_status = live_view_session.status();
-    FocusResult result = live_view_status.active ? live_view_session.focus_camera(focus_request)
-                                                 : bridge.focus_camera(focus_request);
+    const FocusRequest focus_request = FocusRequestFromBody(request.body, options);
+    ActionExecutionResult result;
+    {
+      std::lock_guard<std::mutex> lock(action_mutex);
+      result = ExecuteNormalizedAction(FocusActionFromRequest(focus_request),
+                                       bridge,
+                                       live_view_session,
+                                       [](const BridgeDiagnostic& diagnostic) { PrintLiveDiagnostic(diagnostic); });
+    }
     if (result.ok) {
-      return JsonResponse(200, "OK", FocusJson(result));
+      return JsonResponse(200, "OK", FocusJson(result.focus_result));
     }
 
     if (result.status == "disconnected" || result.status == "inactive") {
-      return JsonResponse(409, "Conflict", FocusJson(result));
+      return JsonResponse(409, "Conflict", FocusJson(result.focus_result));
     }
 
-    return JsonResponse(500, "Internal Server Error", FocusJson(result));
+    return JsonResponse(500, "Internal Server Error", FocusJson(result.focus_result));
   }
 
   if (request.method == "POST" && request.path == "/camera/capture") {
-    CaptureRequest capture_request = CaptureRequestFromBody(request.body, options);
-    capture_request.diagnostic_callback = [](const BridgeDiagnostic& diagnostic) {
-      PrintLiveDiagnostic(diagnostic);
-    };
-    const LiveViewStatus live_view_status = live_view_session.status();
-    CaptureResult result;
-    if (live_view_status.active) {
-      LiveViewStopResult stop_result = live_view_session.stop();
-      if (!stop_result.ok) {
-        result.ok = false;
-        result.status = "error";
-        result.detail = "failed to stop live view before still capture: " + stop_result.detail;
-        result.diagnostics = stop_result.diagnostics;
-      } else {
-        result = bridge.capture_photo(capture_request);
-        AppendDiagnostic(result.diagnostics, "LiveView", "captured after stopping the active live view session");
-
-        LiveViewStartRequest restart_request;
-        restart_request.camera_index = live_view_status.camera_index;
-        restart_request.camera_discovery_seconds = live_view_status.camera_discovery_seconds;
-        restart_request.diagnostic_callback = [](const BridgeDiagnostic& diagnostic) {
-          PrintLiveDiagnostic(diagnostic);
-        };
-        const LiveViewStartResult restart_result = live_view_session.start(restart_request);
-        if (restart_result.ok) {
-          AppendDiagnostic(result.diagnostics, "LiveView", "restarted live view after still capture");
-        } else {
-          AppendDiagnostic(result.diagnostics,
-                           "LiveView",
-                           "failed to restart live view after still capture: " + restart_result.detail);
-          if (result.detail.empty()) {
-            result.detail = restart_result.detail;
-          } else {
-            result.detail += " (live view restart failed: " + restart_result.detail + ")";
-          }
-        }
-      }
-    } else {
-      result = bridge.capture_photo(capture_request);
+    const CaptureRequest capture_request = CaptureRequestFromBody(request.body, options);
+    ActionExecutionResult result;
+    {
+      std::lock_guard<std::mutex> lock(action_mutex);
+      result = ExecuteNormalizedAction(CaptureActionFromRequest(capture_request),
+                                       bridge,
+                                       live_view_session,
+                                       [](const BridgeDiagnostic& diagnostic) { PrintLiveDiagnostic(diagnostic); });
     }
+    RememberCaptureState(capture_state, capture_mutex, result.capture_result);
 
     if (result.ok) {
-      std::lock_guard<std::mutex> lock(capture_mutex);
-      capture_state.has_capture = true;
-      capture_state.last_result = result;
-    }
-
-    if (result.ok) {
-      return JsonResponse(200, "OK", CaptureJson(result));
+      return JsonResponse(200, "OK", CaptureJson(result.capture_result));
     }
 
     if (result.status == "disconnected") {
-      return JsonResponse(409, "Conflict", CaptureJson(result));
+      return JsonResponse(409, "Conflict", CaptureJson(result.capture_result));
     }
 
-    return JsonResponse(500, "Internal Server Error", CaptureJson(result));
+    return JsonResponse(500, "Internal Server Error", CaptureJson(result.capture_result));
   }
 
   return JsonResponse(
@@ -951,16 +1204,25 @@ int CameraApiServer::serve(const ApiServerOptions& options) const {
   CaptureState capture_state;
   EdsdkLiveViewSession live_view_session;
   std::mutex capture_mutex;
+  std::mutex action_mutex;
   std::mutex request_queue_mutex;
   std::condition_variable request_queue_condition;
   std::deque<std::shared_ptr<PendingRequest>> request_queue;
   std::atomic<bool> accept_loop_failed {false};
+  std::thread stdin_input_thread;
 
   std::cout << "camera-bridge: serving local API on http://" << options.host << ':' << options.port << '\n';
   std::cout << "camera-bridge: default capture directory " << options.default_output_directory << '\n';
+  std::cout << "camera-bridge: input mappings path " << options.input_mappings_path << '\n';
   const SdkSessionResult sdk_result = sdk_keepalive.start();
   std::cout << "camera-bridge: sdk keepalive status " << sdk_result.status << '\n';
   std::cout << "camera-bridge: sdk keepalive detail " << sdk_result.detail << '\n';
+
+  if (options.enable_stdin_input) {
+    stdin_input_thread = std::thread([&]() {
+      RunStdinInputLoop(options, bridge_, live_view_session, capture_state, capture_mutex, action_mutex);
+    });
+  }
 
   std::thread accept_thread([&]() {
     while (!g_should_stop.load()) {
@@ -1049,7 +1311,7 @@ int CameraApiServer::serve(const ApiServerOptions& options) const {
     }
 
     HttpResponse response = HandleRequest(
-        pending_request->request, options, bridge_, live_view_session, capture_state, capture_mutex);
+        pending_request->request, options, bridge_, live_view_session, capture_state, capture_mutex, action_mutex);
     {
       std::lock_guard<std::mutex> lock(pending_request->mutex);
       pending_request->response = std::move(response);
@@ -1061,6 +1323,9 @@ int CameraApiServer::serve(const ApiServerOptions& options) const {
   request_queue_condition.notify_all();
   if (accept_thread.joinable()) {
     accept_thread.join();
+  }
+  if (stdin_input_thread.joinable()) {
+    stdin_input_thread.join();
   }
 
   std::cout << "camera-bridge: stopping local API server\n";

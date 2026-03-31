@@ -4,9 +4,9 @@ Minimal tethered camera control prototype for a Canon M50.
 
 This repository is intentionally scoped as a control-system MVP, not a polished photobooth app. The hard problem is local camera control over USB through Canon EDSDK while keeping the host app flexible enough to map arbitrary external inputs to generic actions.
 
-Current phase: `Phase 3`
+Current phase: `Phase 4`
 
-Phase 3 close-out status: `complete on the local Canon EOS M50 setup`
+Phase 4 close-out status: `complete on the local Canon EOS M50 setup`
 
 Current native bridge status:
 - repository structure and constraints documentation
@@ -17,6 +17,8 @@ Current native bridge status:
 - narrow local HTTP API for capture/status integration
 - initial live-view session and frame API for Phase 3 integration
 - minimal dependency-free Phase 3 browser UI in `web-ui/`
+- normalized action execution in `camera-bridge`
+- first host input source in app-host `serve --stdin-input`
 
 Phase 3 hardware status on the local Canon M50:
 - direct app-host capture is verified
@@ -27,8 +29,16 @@ Phase 3 hardware status on the local Canon M50:
 - session open is still noticeably slow on this body
 - explicit `kEdsStateEvent_AfResult` events are still not dependable enough to treat as the only autofocus proof
 
+Phase 4 hardware status on the local Canon M50:
+- app-host `serve --stdin-input` sees the connected camera
+- `KEY_SPACE` maps to `CAPTURE` and triggers still capture
+- repeated stdin spacebar triggers produced repeated successful captures
+- bridge-side `last-capture` state updated after stdin-triggered captures
+- browser `Space` and `Enter` now trigger the same mapped native actions through the bridge
+
 Still not implemented:
 - browser-side physical input listeners
+- non-stdin native input listeners
 
 ## Repository Layout
 
@@ -85,8 +95,12 @@ On this Mac, the signed non-sandbox macOS app host remains the preferred runtime
 6. Or run the local API on the app host:
 
 ```bash
-./build/camera-bridge/camera-bridge-app.app/Contents/MacOS/camera-bridge-app serve --port 8787
+./build/camera-bridge/camera-bridge-app.app/Contents/MacOS/camera-bridge-app serve --port 8787 --stdin-input
 ```
+
+With `--stdin-input` enabled in a terminal:
+- press `Space` to emit `KEY_SPACE` and trigger the mapped capture action
+- press `Return` to emit `KEY_ENTER` and trigger the mapped focus action
 
 Current implemented API surface:
 - `GET /health`
@@ -121,6 +135,7 @@ The UI defaults to `http://127.0.0.1:8787`, polls bridge state, loads input mapp
 - [EDSDK Notes](/Users/goose/Documents/Playground/das_booth/docs/edsdk-notes.md)
 - [Phase 2 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-2-findings.md)
 - [Phase 3 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-3-findings.md)
+- [Phase 4 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-4-findings.md)
 - [Camera Bridge README](/Users/goose/Documents/Playground/das_booth/camera-bridge/README.md)
 
 ## Honest Constraints

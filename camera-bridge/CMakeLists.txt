@@ -41,6 +41,7 @@ add_executable(camera_bridge_cli
   src/main.cpp
   src/camera_api_server.cpp
   src/edsdk_bridge.cpp
+  src/normalized_actions.cpp
 )
 
 set_target_properties(camera_bridge_cli PROPERTIES
@@ -68,6 +69,7 @@ if(APPLE)
     src/main_macos.mm
     src/camera_api_server.cpp
     src/edsdk_bridge.cpp
+    src/normalized_actions.cpp
   )
 
   set_target_properties(camera_bridge_app PROPERTIES

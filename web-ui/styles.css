@@ -109,6 +109,12 @@ td {
   gap: 10px;
 }
 
+.input-trigger-form {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid rgba(73, 44, 24, 0.1);
+}
+
 .api-row,
 .button-row {
   display: flex;
@@ -200,6 +206,22 @@ button.ghost:hover {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 16px;
+}
+
+.keyboard-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 4px 0 8px;
+}
+
+.keyboard-meta {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.4;
 }
 
 .label {
@@ -345,6 +367,7 @@ td {
 @media (max-width: 960px) {
   .hero-header,
   .status-strip,
+  .keyboard-strip,
   .facts {
     grid-template-columns: 1fr;
   }

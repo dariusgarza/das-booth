@@ -1,25 +1,51 @@
 {
-  "version": 1,
+  "version": 2,
   "mappings": [
     {
+      "id": "stdin-space-capture",
       "input": "KEY_SPACE",
-      "action": "CAPTURE",
-      "source": "keyboard"
+      "source": "stdin-keyboard",
+      "enabled": true,
+      "action": {
+        "type": "CAPTURE",
+        "cameraIndex": 0,
+        "outputDir": "/tmp/das-booth-captures",
+        "autofocus": true,
+        "allowAutofocusFailure": true,
+        "discoverySeconds": 10,
+        "autofocusTimeoutSeconds": 5,
+        "captureTimeoutSeconds": 15
+      }
     },
     {
+      "id": "stdin-enter-focus",
       "input": "KEY_ENTER",
-      "action": "FOCUS",
-      "source": "keyboard"
+      "source": "stdin-keyboard",
+      "enabled": true,
+      "action": {
+        "type": "FOCUS",
+        "cameraIndex": 0,
+        "discoverySeconds": 10,
+        "autofocusTimeoutSeconds": 5
+      }
     },
     {
+      "id": "hid-button-1-capture",
       "input": "HID_BUTTON_1",
-      "action": "CAPTURE",
-      "source": "generic-hid"
+      "source": "generic-hid",
+      "enabled": true,
+      "action": {
+        "type": "CAPTURE"
+      }
     },
     {
+      "id": "flipper-ok-capture",
       "input": "FLIPPER_OK",
-      "action": "CAPTURE",
-      "source": "flipper-zero"
+      "source": "flipper-zero",
+      "enabled": true,
+      "action": {
+        "type": "CAPTURE"
+      }
     }
   ]
 }

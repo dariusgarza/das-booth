@@ -9,7 +9,7 @@
   <body>
     <main class="shell">
       <section class="hero panel">
-        <p class="eyebrow">Phase 3 / web-ui</p>
+        <p class="eyebrow">Phase 4 / local control</p>
         <div class="hero-header">
           <div>
             <h1>das_booth control surface</h1>
@@ -98,6 +98,41 @@
               <input id="allow-autofocus-failure" type="checkbox" checked />
               <span>Allow capture when autofocus returns AF_NG</span>
             </label>
+          </form>
+          <form class="capture-form input-trigger-form" id="input-trigger-form">
+            <label for="input-trigger-id">Test mapped input ID</label>
+            <p class="mini-copy">
+              Press <code>Space</code> or <code>Enter</code> in the page to trigger the same mapped actions,
+              as long as you are not typing in a form field.
+            </p>
+            <div class="keyboard-strip">
+              <div>
+                <p class="label">Keyboard</p>
+                <p class="status-pill idle" id="keyboard-armed-status">Waiting</p>
+              </div>
+              <div>
+                <p class="label">Last key</p>
+                <p class="keyboard-meta" id="last-triggered-input">None yet</p>
+              </div>
+              <div>
+                <p class="label">Hint</p>
+                <p class="keyboard-meta" id="keyboard-trigger-hint">Click the page background to arm keyboard triggers.</p>
+              </div>
+            </div>
+            <div class="api-row">
+              <input
+                id="input-trigger-id"
+                name="input-trigger-id"
+                type="text"
+                spellcheck="false"
+                value="KEY_SPACE"
+              />
+              <button id="trigger-input-button" type="submit" class="ghost">Trigger input</button>
+            </div>
+            <div class="button-row">
+              <button id="trigger-space-button" type="button" class="ghost">Test KEY_SPACE</button>
+              <button id="trigger-enter-button" type="button" class="ghost">Test KEY_ENTER</button>
+            </div>
           </form>
         </article>
 

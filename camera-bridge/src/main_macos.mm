@@ -46,7 +46,8 @@ void PrintUsage(std::ostream& stream) {
   stream << "                            [--autofocus-timeout <seconds>]\n";
   stream << "                            [--capture-timeout <seconds>]\n";
   stream << "  camera-bridge-app serve [--host <ipv4>] [--port <port>] [--output-dir <path>]\n";
-  stream << "                          [--discovery-seconds <seconds>]\n";
+  stream << "                          [--discovery-seconds <seconds>] [--input-mappings <path>]\n";
+  stream << "                          [--stdin-input]\n";
 }
 
 struct SnapshotRequest {
@@ -294,6 +295,20 @@ bool ParseServeArgs(int argc, char* argv[], int start_index, ApiServerOptions& o
         return false;
       }
       ++index;
+      continue;
+    }
+
+    if (arg == "--input-mappings") {
+      if (index + 1 >= argc) {
+        std::cerr << "--input-mappings requires a path\n";
+        return false;
+      }
+      options.input_mappings_path = argv[++index];
+      continue;
+    }
+
+    if (arg == "--stdin-input") {
+      options.enable_stdin_input = true;
       continue;
     }
 

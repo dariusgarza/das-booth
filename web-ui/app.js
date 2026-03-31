@@ -1,11 +1,15 @@
 const DEFAULT_API_BASE = "http://127.0.0.1:8787";
 const API_BASE_STORAGE_KEY = "das_booth_api_base";
 const DEFAULT_DISCOVERY_SECONDS = 10;
+const KEYBOARD_TRIGGER_COOLDOWN_MS = 1200;
 
 const state = {
   apiBase: localStorage.getItem(API_BASE_STORAGE_KEY) || DEFAULT_API_BASE,
   liveViewActive: false,
   previewRequestInFlight: false,
+  keyboardTriggerBusy: false,
+  keyboardCooldownUntil: 0,
+  lastTriggeredInput: "",
   timers: {
     camera: null,
     liveView: null,
@@ -40,6 +44,14 @@ const elements = {
   outputDir: document.querySelector("#output-dir"),
   captureAutofocus: document.querySelector("#capture-autofocus"),
   allowAutofocusFailure: document.querySelector("#allow-autofocus-failure"),
+  inputTriggerForm: document.querySelector("#input-trigger-form"),
+  inputTriggerId: document.querySelector("#input-trigger-id"),
+  triggerInputButton: document.querySelector("#trigger-input-button"),
+  triggerSpaceButton: document.querySelector("#trigger-space-button"),
+  triggerEnterButton: document.querySelector("#trigger-enter-button"),
+  keyboardArmedStatus: document.querySelector("#keyboard-armed-status"),
+  lastTriggeredInput: document.querySelector("#last-triggered-input"),
+  keyboardTriggerHint: document.querySelector("#keyboard-trigger-hint"),
   previewCaption: document.querySelector("#preview-caption"),
   previewImage: document.querySelector("#preview-image"),
   previewPlaceholder: document.querySelector("#preview-placeholder"),
@@ -59,8 +71,8 @@ function buildApiUrl(path, cacheBust = false) {
   return `${base}${path}?ts=${Date.now()}`;
 }
 
-async function requestJson(path, options = {}) {
-  const response = await fetch(buildApiUrl(path), {
+async function requestJsonAtBase(base, path, options = {}) {
+  const response = await fetch(`${base.replace(/\/+$/, "")}${path}`, {
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -86,6 +98,10 @@ async function requestJson(path, options = {}) {
   return payload;
 }
 
+async function requestJson(path, options = {}) {
+  return requestJsonAtBase(state.apiBase, path, options);
+}
+
 function setStatusPill(element, text, tone) {
   element.textContent = text;
   element.classList.remove("ok", "warn", "idle");
@@ -94,6 +110,16 @@ function setStatusPill(element, text, tone) {
 
 function setActionDetail(message) {
   elements.actionDetail.textContent = message;
+}
+
+function setLastTriggeredInput(inputId, detail = "") {
+  state.lastTriggeredInput = inputId || "";
+  if (!inputId) {
+    elements.lastTriggeredInput.textContent = "None yet";
+    return;
+  }
+
+  elements.lastTriggeredInput.textContent = detail ? `${inputId} (${detail})` : inputId;
 }
 
 function setPreviewVisibility(showImage) {
@@ -108,6 +134,24 @@ function setLastCaptureVisibility(showImage) {
 
 function isBrowserRenderableCapture(path) {
   return /\.(jpe?g|png|gif|webp)$/i.test(path || "");
+}
+
+function describeMappingAction(action) {
+  if (!action) {
+    return "-";
+  }
+
+  if (typeof action === "string") {
+    return action;
+  }
+
+  const type = action.type || "UNKNOWN";
+  if (type === "CAPTURE") {
+    const autofocus = action.autofocus === false ? "manual" : "autofocus";
+    return `${type} (${autofocus})`;
+  }
+
+  return type;
 }
 
 function setLiveViewActive(active) {
@@ -128,6 +172,39 @@ function setLiveViewActive(active) {
 
 function setBusy(button, busy) {
   button.disabled = busy;
+}
+
+function updateKeyboardStatus() {
+  const hasPageFocus = document.hasFocus();
+  const editableFocused = isEditableElement(document.activeElement);
+  const coolingDown = Date.now() < state.keyboardCooldownUntil;
+
+  if (!hasPageFocus) {
+    setStatusPill(elements.keyboardArmedStatus, "Inactive", "idle");
+    elements.keyboardTriggerHint.textContent = "Click the browser window to re-arm keyboard triggers.";
+    return;
+  }
+
+  if (editableFocused) {
+    setStatusPill(elements.keyboardArmedStatus, "Typing", "idle");
+    elements.keyboardTriggerHint.textContent = "Leave text fields to arm Space and Enter triggers.";
+    return;
+  }
+
+  if (state.keyboardTriggerBusy) {
+    setStatusPill(elements.keyboardArmedStatus, "Triggering", "warn");
+    elements.keyboardTriggerHint.textContent = "Waiting for the bridge to finish the current mapped action.";
+    return;
+  }
+
+  if (coolingDown) {
+    setStatusPill(elements.keyboardArmedStatus, "Cooldown", "warn");
+    elements.keyboardTriggerHint.textContent = "Short cooldown is active to avoid duplicate shots.";
+    return;
+  }
+
+  setStatusPill(elements.keyboardArmedStatus, "Armed", "ok");
+  elements.keyboardTriggerHint.textContent = "Press Space for capture or Enter for focus.";
 }
 
 async function runButtonAction(button, action) {
@@ -282,7 +359,7 @@ async function refreshMappings() {
         (mapping) => `
           <tr>
             <td>${mapping.input || "-"}</td>
-            <td>${mapping.action || "-"}</td>
+            <td>${describeMappingAction(mapping.action)}</td>
             <td>${mapping.source || "-"}</td>
           </tr>
         `,
@@ -323,6 +400,83 @@ async function postCapture() {
   });
   setActionDetail(payload?.detail || "Capture command accepted.");
   await Promise.all([refreshLastCapture(), refreshLiveViewStatus(), refreshCamera()]);
+}
+
+async function postInputTrigger(inputId) {
+  if (!inputId) {
+    throw new Error("Input ID is required.");
+  }
+  setLastTriggeredInput(inputId, "sending");
+  const payload = await requestJson("/input/trigger", {
+    method: "POST",
+    body: JSON.stringify({
+      input: inputId,
+    }),
+  });
+  setLastTriggeredInput(inputId, "sent");
+  setActionDetail(payload?.detail || `Triggered mapped input ${inputId}.`);
+  await Promise.all([refreshLastCapture(), refreshLiveViewStatus(), refreshCamera(), refreshMappings()]);
+}
+
+function isEditableElement(element) {
+  if (!element) {
+    return false;
+  }
+
+  if (element instanceof HTMLElement && element.isContentEditable) {
+    return true;
+  }
+
+  const tagName = element.tagName;
+  return tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT";
+}
+
+async function triggerKeyboardMappedInput(inputId) {
+  if (state.keyboardTriggerBusy || Date.now() < state.keyboardCooldownUntil) {
+    updateKeyboardStatus();
+    return;
+  }
+
+  state.keyboardTriggerBusy = true;
+  updateKeyboardStatus();
+  elements.inputTriggerId.value = inputId;
+  try {
+    await postInputTrigger(inputId);
+  } catch (error) {
+    setLastTriggeredInput(inputId, "failed");
+    setActionDetail(`${inputId} trigger failed: ${error.message}`);
+  } finally {
+    state.keyboardTriggerBusy = false;
+    state.keyboardCooldownUntil = Date.now() + KEYBOARD_TRIGGER_COOLDOWN_MS;
+    updateKeyboardStatus();
+    window.setTimeout(updateKeyboardStatus, KEYBOARD_TRIGGER_COOLDOWN_MS + 25);
+  }
+}
+
+function handleDocumentKeydown(event) {
+  if (event.defaultPrevented || event.repeat) {
+    return;
+  }
+  if (event.metaKey || event.ctrlKey || event.altKey) {
+    return;
+  }
+  if (isEditableElement(event.target) || isEditableElement(document.activeElement)) {
+    updateKeyboardStatus();
+    return;
+  }
+
+  const isSpace = event.code === "Space" || event.key === " ";
+  if (isSpace) {
+    event.preventDefault();
+    triggerKeyboardMappedInput("KEY_SPACE");
+    return;
+  }
+
+  const isEnter = event.code === "Enter" || event.code === "NumpadEnter" || event.key === "Enter";
+  if (isEnter) {
+    event.preventDefault();
+    triggerKeyboardMappedInput("KEY_ENTER");
+  }
 }
 
 async function startLiveView() {
@@ -373,6 +527,31 @@ function applyApiBase(value) {
   setLastCaptureVisibility(false);
   refreshAll();
   installTimers();
+  updateKeyboardStatus();
+}
+
+async function probeApiBase(base) {
+  try {
+    const payload = await requestJsonAtBase(base, "/health");
+    return Boolean(payload?.ok);
+  } catch (error) {
+    return false;
+  }
+}
+
+async function initializeApp() {
+  let initialBase = state.apiBase;
+  if (initialBase !== DEFAULT_API_BASE) {
+    const storedBaseReachable = await probeApiBase(initialBase);
+    if (!storedBaseReachable) {
+      const defaultBaseReachable = await probeApiBase(DEFAULT_API_BASE);
+      if (defaultBaseReachable) {
+        initialBase = DEFAULT_API_BASE;
+      }
+    }
+  }
+
+  applyApiBase(initialBase);
 }
 
 elements.previewImage.addEventListener("load", () => {
@@ -417,6 +596,40 @@ elements.captureButton.addEventListener("click", () => {
   });
 });
 
+elements.inputTriggerForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  runButtonAction(elements.triggerInputButton, () => postInputTrigger(elements.inputTriggerId.value.trim())).catch(
+    (error) => {
+      setActionDetail(`Input trigger failed: ${error.message}`);
+    },
+  );
+});
+
+elements.triggerSpaceButton.addEventListener("click", () => {
+  elements.inputTriggerId.value = "KEY_SPACE";
+  runButtonAction(elements.triggerSpaceButton, () => postInputTrigger("KEY_SPACE")).catch((error) => {
+    setActionDetail(`KEY_SPACE trigger failed: ${error.message}`);
+  });
+});
+
+elements.triggerEnterButton.addEventListener("click", () => {
+  elements.inputTriggerId.value = "KEY_ENTER";
+  runButtonAction(elements.triggerEnterButton, () => postInputTrigger("KEY_ENTER")).catch((error) => {
+    setActionDetail(`KEY_ENTER trigger failed: ${error.message}`);
+  });
+});
+
+window.addEventListener("keydown", handleDocumentKeydown, { capture: true });
+window.addEventListener("focus", updateKeyboardStatus);
+window.addEventListener("blur", updateKeyboardStatus);
+document.addEventListener("focusin", updateKeyboardStatus);
+document.addEventListener("focusout", () => {
+  window.setTimeout(updateKeyboardStatus, 0);
+});
+document.addEventListener("pointerdown", () => {
+  window.setTimeout(updateKeyboardStatus, 0);
+});
+
 elements.startLiveViewButton.addEventListener("click", () => {
   runButtonAction(elements.startLiveViewButton, startLiveView).catch((error) => {
     setActionDetail(`Live view start failed: ${error.message}`);
@@ -429,4 +642,5 @@ elements.stopLiveViewButton.addEventListener("click", () => {
   });
 });
 
-applyApiBase(state.apiBase);
+setLastTriggeredInput("");
+initializeApp();
