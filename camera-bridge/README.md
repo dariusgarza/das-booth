@@ -12,7 +12,7 @@ Current bridge scope:
 - download live-view JPEG frames over the local API
 
 Still not implemented:
-- UI wiring for the live-view backend
+- richer UI recovery flows beyond the minimal local control surface
 
 ## Build
 
@@ -84,6 +84,8 @@ Current known macOS behavior:
 - capture work should be validated on the signed non-sandbox app host first
 - on macOS, the local API should be served from the non-sandbox app host for real camera control
 - healthy session open is currently slow, about 9.2-9.3 seconds in recent M50 tests
+- ownership or port-in-use conflicts now surface as `camera_busy` instead of a generic bridge error
+- fatal live-view frame, focus, or capture failures now reset the live-view session instead of leaving stale session state in memory
 
 ## Capture Assumptions
 
@@ -102,6 +104,7 @@ Implemented endpoints:
 - `GET /health`
 - `GET /input-mappings`
 - `GET /camera`
+- `GET /camera/operation`
 - `GET /camera/live-view`
 - `POST /camera/live-view/start`
 - `GET /camera/live-view/frame`
@@ -153,12 +156,21 @@ curl -X POST http://127.0.0.1:8787/camera/focus \
   -d '{"autofocusTimeoutSeconds":5}'
 ```
 
-`GET /camera/live-view` returns the current live-view session status.
+`GET /camera/live-view` returns the current live-view session status, including `inactiveReason` when the session is not active.
+If a stale live-view session is reset after a fatal camera failure, `inactiveReason` now reports `session_reset`.
+Both live-view status and live-view frame error responses now include machine-readable `recoveryAction` hints such as `start_live_view`, `restart_live_view`, or `retry_frame`.
+Live-view-backed focus failures now preserve the same reset-aware recovery hints instead of collapsing to generic error text.
+The current `web-ui` control surface consumes those hints and switches between retry/start/restart operator guidance instead of treating frame failures as a generic broken image.
+The current `web-ui` control surface also shows the active bridge target and the bridge's current operation state so callers can tell which local server they are talking to and whether the bridge is idle or busy.
+`GET /camera/operation` returns the bridge's current high-level operation state (`idle` or `busy`) so callers can distinguish camera disconnects from work already in flight.
 `POST /camera/live-view/start` keeps a camera session open for preview.
 `GET /camera/live-view/frame` downloads one JPEG EVF frame from the active live-view session.
+When frame download fails, the JSON error body now preserves the bridge's real status/detail/diagnostics instead of collapsing to a generic message.
 `POST /camera/live-view/stop` tears the live-view session down cleanly.
 `POST /camera/focus` runs autofocus without triggering still capture.
 `GET /input-mappings` returns the current normalized input mapping config for the Phase 3 web UI.
+`POST /camera/capture`, `POST /camera/focus`, `POST /camera/live-view/start`, and `POST /input/trigger`
+return HTTP `409` with status `camera_busy` when Canon reports that the camera is already busy or owned elsewhere.
 
 Supported JSON request fields for `POST /camera/capture`:
 

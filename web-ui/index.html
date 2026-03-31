@@ -9,7 +9,7 @@
   <body>
     <main class="shell">
       <section class="hero panel">
-        <p class="eyebrow">Phase 4 / local control</p>
+        <p class="eyebrow">Phase 5 / local control</p>
         <div class="hero-header">
           <div>
             <h1>das_booth control surface</h1>
@@ -24,6 +24,7 @@
               <input id="api-base" name="api-base" type="url" spellcheck="false" />
               <button type="submit" class="ghost">Connect</button>
             </div>
+            <p class="mini-copy api-current" id="api-current">Current target: http://127.0.0.1:8787</p>
           </form>
         </div>
       </section>
@@ -47,8 +48,16 @@
               <p class="label">Live view</p>
               <p class="status-pill" id="live-view-status">Inactive</p>
             </div>
+            <div>
+              <p class="label">Operation</p>
+              <p class="status-pill idle" id="operation-status">Idle</p>
+            </div>
           </div>
           <dl class="facts">
+            <div>
+              <dt>Bridge API</dt>
+              <dd id="bridge-api-target">http://127.0.0.1:8787</dd>
+            </div>
             <div>
               <dt>Detail</dt>
               <dd id="camera-detail">Waiting for bridge response.</dd>
@@ -64,6 +73,10 @@
             <div>
               <dt>Last action</dt>
               <dd id="action-detail">No command sent yet.</dd>
+            </div>
+            <div>
+              <dt>Operation detail</dt>
+              <dd id="operation-detail">Waiting for bridge response.</dd>
             </div>
           </dl>
         </article>
@@ -197,6 +210,6 @@
       </section>
     </main>
 
-    <script src="./app.js"></script>
+    <script src="./app.js?v=phase5-ui-bridge-target-3"></script>
   </body>
 </html>

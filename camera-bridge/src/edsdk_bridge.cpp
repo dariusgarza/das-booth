@@ -12,6 +12,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -54,6 +55,8 @@ struct EdsdkLiveViewSession::Impl {
   CameraInfo camera_info;
   int camera_index = 0;
   int camera_discovery_seconds = 5;
+  std::string inactive_reason = "inactive";
+  std::string inactive_detail = "live view session is inactive";
 };
 
 namespace {
@@ -111,6 +114,51 @@ std::string FormatElapsed(Clock::duration duration) {
   return std::to_string(milliseconds) + " ms";
 }
 
+bool IsCameraBusyError(EdsError error) {
+  return error == EDS_ERR_DEVICE_BUSY ||
+         error == EDS_ERR_PTP_DEVICE_BUSY ||
+         error == EDS_ERR_COMM_PORT_IS_IN_USE ||
+         error == EDS_ERR_SESSION_ALREADY_OPEN;
+}
+
+bool IsCameraDisconnectedError(EdsError error) {
+  return error == EDS_ERR_DEVICE_NOT_FOUND;
+}
+
+bool IsFatalLiveViewFailureStatus(std::string_view status) {
+  return status == "disconnected" || status == "camera_busy" || status == "error";
+}
+
+std::string LiveViewRecoveryActionForInactiveReason(std::string_view inactive_reason) {
+  if (inactive_reason == "session_reset") {
+    return "restart_live_view";
+  }
+  if (inactive_reason == "stopped" || inactive_reason == "inactive") {
+    return "start_live_view";
+  }
+  return "";
+}
+
+template <typename ResultT>
+void SetCameraOperationError(ResultT& result, std::string_view detail_prefix, EdsError error) {
+  if (IsCameraBusyError(error)) {
+    result.status = "camera_busy";
+    result.detail = std::string(detail_prefix) +
+                    ": camera is busy, already owned by another process, or Canon communication is already in use (" +
+                    FormatError(error) + ")";
+    return;
+  }
+
+  if (IsCameraDisconnectedError(error)) {
+    result.status = "disconnected";
+    result.detail = std::string(detail_prefix) + ": no camera is available (" + FormatError(error) + ")";
+    return;
+  }
+
+  result.status = "error";
+  result.detail = std::string(detail_prefix) + ": " + FormatError(error);
+}
+
 bool IsBrowserRenderableCapturePath(const std::filesystem::path& path) {
   std::string extension = path.extension().string();
   std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char character) {
@@ -146,6 +194,14 @@ void AddDiagnostic(ResultT& result,
   result.diagnostics.push_back(diagnostic);
   if (g_diagnostic_callback != nullptr && *g_diagnostic_callback) {
     (*g_diagnostic_callback)(diagnostic);
+  }
+}
+
+template <typename ResultT>
+void NoteLiveViewSessionReset(ResultT& result) {
+  AddDiagnostic(result, "LiveView", "resetting stale live view session after fatal failure");
+  if (!result.detail.empty()) {
+    result.detail += " (live view session reset)";
   }
 }
 
@@ -445,8 +501,8 @@ bool SelectCamera(ResultT& result,
                   "EdsGetChildAtIndex",
                   "failed to access camera at index " + std::to_string(camera_index),
                   error);
-    result.status = "error";
-    result.detail = "failed to access camera at index " + std::to_string(camera_index) + ": " + FormatError(error);
+    SetCameraOperationError(
+        result, "failed to access camera at index " + std::to_string(camera_index), error);
     return false;
   }
   AddDiagnostic(result, "EdsGetChildAtIndex", "opened camera ref at index " + std::to_string(camera_index));
@@ -458,9 +514,8 @@ bool SelectCamera(ResultT& result,
                   "EdsGetDeviceInfo",
                   "failed to read device info for camera index " + std::to_string(camera_index),
                   error);
-    result.status = "error";
-    result.detail = "failed to read device info for camera index " + std::to_string(camera_index) +
-                    ": " + FormatError(error);
+    SetCameraOperationError(
+        result, "failed to read device info for camera index " + std::to_string(camera_index), error);
     return false;
   }
 
@@ -480,8 +535,7 @@ bool RegisterCaptureHandlers(ResultT& result, EventState& state, EdsCameraRef ca
   EdsError error = EdsSetObjectEventHandler(camera, kEdsObjectEvent_All, HandleObjectEvent, &state);
   if (error != EDS_ERR_OK) {
     AddDiagnostic(result, "EdsSetObjectEventHandler", "failed to register object event handler", error);
-    result.status = "error";
-    result.detail = "failed to register object event handler: " + FormatError(error);
+    SetCameraOperationError(result, "failed to register object event handler", error);
     return false;
   }
   AddDiagnostic(result, "EdsSetObjectEventHandler", "registered object event handler");
@@ -489,8 +543,7 @@ bool RegisterCaptureHandlers(ResultT& result, EventState& state, EdsCameraRef ca
   error = EdsSetCameraStateEventHandler(camera, kEdsStateEvent_All, HandleStateEvent, &state);
   if (error != EDS_ERR_OK) {
     AddDiagnostic(result, "EdsSetCameraStateEventHandler", "failed to register state event handler", error);
-    result.status = "error";
-    result.detail = "failed to register state event handler: " + FormatError(error);
+    SetCameraOperationError(result, "failed to register state event handler", error);
     return false;
   }
   AddDiagnostic(result, "EdsSetCameraStateEventHandler", "registered state event handler");
@@ -504,8 +557,7 @@ bool OpenSession(ResultT& result, EdsCameraRef camera, SessionLifetime& session_
   const EdsError error = EdsOpenSession(camera);
   if (error != EDS_ERR_OK) {
     AddDiagnostic(result, "EdsOpenSession", "failed to open camera session", error);
-    result.status = "error";
-    result.detail = "failed to open camera session: " + FormatError(error);
+    SetCameraOperationError(result, "failed to open camera session", error);
     return false;
   }
 
@@ -523,8 +575,7 @@ bool ConfigureHostSave(ResultT& result,
   EdsError error = EdsSetPropertyData(camera, kEdsPropID_SaveTo, 0, sizeof(save_to), &save_to);
   if (error != EDS_ERR_OK) {
     AddDiagnostic(result, "EdsSetPropertyData", "failed to set save destination to host", error);
-    result.status = "error";
-    result.detail = "failed to set save destination to host: " + FormatError(error);
+    SetCameraOperationError(result, "failed to set save destination to host", error);
     return false;
   }
   AddDiagnostic(result, "EdsSetPropertyData", "set save destination to host");
@@ -548,8 +599,7 @@ bool ConfigureHostSave(ResultT& result,
   error = EdsSetCapacity(camera, capacity);
   if (error != EDS_ERR_OK) {
     AddDiagnostic(result, "EdsSetCapacity", "failed to report host capacity to camera", error);
-    result.status = "error";
-    result.detail = "failed to report host capacity to camera: " + FormatError(error);
+    SetCameraOperationError(result, "failed to report host capacity to camera", error);
     return false;
   }
 
@@ -584,8 +634,7 @@ bool TriggerAutofocus(ResultT& result,
       return true;
     }
     AddDiagnostic(result, "EdsSendCommand", "failed to trigger autofocus with shutter half-press", error);
-    result.status = "error";
-    result.detail = "failed to trigger autofocus: " + FormatError(error);
+    SetCameraOperationError(result, "failed to trigger autofocus", error);
     return false;
   }
   AddDiagnostic(result,
@@ -635,8 +684,7 @@ bool TriggerAutofocus(ResultT& result,
   error = EdsSendCommand(camera, kEdsCameraCommand_PressShutterButton, kEdsCameraCommand_ShutterButton_OFF);
   if (error != EDS_ERR_OK) {
     AddDiagnostic(result, "EdsSendCommand", "failed to release shutter button after autofocus", error);
-    result.status = "error";
-    result.detail = "failed to release shutter button after autofocus: " + FormatError(error);
+    SetCameraOperationError(result, "failed to release shutter button after autofocus", error);
     return false;
   }
   AddDiagnostic(result,
@@ -922,8 +970,7 @@ bool EnableLiveView(ResultT& result,
       camera, kEdsPropID_Evf_OutputDevice, 0, sizeof(original_output_device), &original_output_device);
   if (error != EDS_ERR_OK) {
     AddDiagnostic(result, "EdsGetPropertyData", "failed to read EVF output device", error);
-    result.status = "error";
-    result.detail = "failed to read EVF output device: " + FormatError(error);
+    SetCameraOperationError(result, "failed to read EVF output device", error);
     return false;
   }
 
@@ -936,8 +983,7 @@ bool EnableLiveView(ResultT& result,
       camera, kEdsPropID_Evf_OutputDevice, 0, sizeof(enabled_output_device), &enabled_output_device);
   if (error != EDS_ERR_OK) {
     AddDiagnostic(result, "EdsSetPropertyData", "failed to route EVF output to host PC", error);
-    result.status = "error";
-    result.detail = "failed to route EVF output to host PC: " + FormatError(error);
+    SetCameraOperationError(result, "failed to route EVF output to host PC", error);
     return false;
   }
 
@@ -961,8 +1007,7 @@ bool EnableLiveViewWithOutputDevice(ResultT& result,
       camera, kEdsPropID_Evf_OutputDevice, 0, sizeof(enabled_output_device), &enabled_output_device);
   if (error != EDS_ERR_OK) {
     AddDiagnostic(result, "EdsSetPropertyData", "failed to re-enable EVF output to host PC", error);
-    result.status = "error";
-    result.detail = "failed to re-enable EVF output to host PC: " + FormatError(error);
+    SetCameraOperationError(result, "failed to re-enable EVF output to host PC", error);
     return false;
   }
 
@@ -989,8 +1034,7 @@ bool DisableLiveView(ResultT& result,
       camera, kEdsPropID_Evf_OutputDevice, 0, sizeof(original_output_device), &original_output_device);
   if (error != EDS_ERR_OK) {
     AddDiagnostic(result, "EdsSetPropertyData", "failed to restore EVF output device", error);
-    result.status = "error";
-    result.detail = "failed to restore EVF output device: " + FormatError(error);
+    SetCameraOperationError(result, "failed to restore EVF output device", error);
     return false;
   }
 
@@ -1041,6 +1085,7 @@ bool DownloadLiveViewFrame(ResultT& result,
     AddDiagnostic(result, "EdsDownloadEvfImage", "live view frame not ready yet", error);
     result.status = "warming_up";
     result.detail = "live view frame not ready yet";
+    result.recovery_action = "retry_frame";
     result.camera = camera_info;
     return false;
   }
@@ -1244,8 +1289,7 @@ CaptureResult EdsdkBridge::capture_photo(const CaptureRequest& request) const {
       EdsSendCommand(selection.camera, kEdsCameraCommand_TakePicture, 0);
   if (capture_error != EDS_ERR_OK) {
     AddDiagnostic(result, "EdsSendCommand", "failed to trigger still capture", capture_error);
-    result.status = "error";
-    result.detail = "failed to trigger still capture: " + FormatError(capture_error);
+    SetCameraOperationError(result, "failed to trigger still capture", capture_error);
     return result;
   }
   AddDiagnostic(result,
@@ -1331,8 +1375,7 @@ LiveViewStartResult EdsdkLiveViewSession::start(const LiveViewStartRequest& requ
   const EdsError open_error = EdsOpenSession(impl_->camera);
   if (open_error != EDS_ERR_OK) {
     AddDiagnostic(result, "EdsOpenSession", "failed to open live view camera session", open_error);
-    result.status = "error";
-    result.detail = "failed to open live view camera session: " + FormatError(open_error);
+    SetCameraOperationError(result, "failed to open live view camera session", open_error);
     destroy_session_locked();
     return result;
   }
@@ -1348,6 +1391,8 @@ LiveViewStartResult EdsdkLiveViewSession::start(const LiveViewStartRequest& requ
 
   impl_->has_original_output_device = true;
   impl_->live_view_enabled = true;
+  impl_->inactive_reason = "inactive";
+  impl_->inactive_detail = "live view session is inactive";
   result.ok = true;
   result.status = "live_view_active";
   result.detail = "live view started for " + impl_->camera_info.device_description;
@@ -1360,7 +1405,8 @@ LiveViewFrameResult EdsdkLiveViewSession::download_frame() {
 
   if (!impl_->live_view_enabled || impl_->camera == nullptr) {
     result.status = "inactive";
-    result.detail = "live view is not active";
+    result.detail = impl_->inactive_detail;
+    result.recovery_action = LiveViewRecoveryActionForInactiveReason(impl_->inactive_reason);
     AddDiagnostic(result, "LiveView", "frame request rejected because live view is inactive");
     return result;
   }
@@ -1368,12 +1414,20 @@ LiveViewFrameResult EdsdkLiveViewSession::download_frame() {
   const bool downloaded = DownloadLiveViewFrame(
       result, impl_->event_state, impl_->camera, impl_->camera_info, result.jpeg_bytes);
   if (!downloaded) {
+    if (IsFatalLiveViewFailureStatus(result.status)) {
+      NoteLiveViewSessionReset(result);
+      result.recovery_action = "restart_live_view";
+      impl_->inactive_reason = "session_reset";
+      impl_->inactive_detail = result.detail;
+      destroy_session_locked();
+    }
     return result;
   }
 
   result.ok = true;
   result.status = "live_view_frame";
   result.detail = "downloaded live view frame";
+  result.recovery_action.clear();
   return result;
 }
 
@@ -1384,7 +1438,8 @@ FocusResult EdsdkLiveViewSession::focus_camera(const FocusRequest& request) {
 
   if (!impl_->live_view_enabled || impl_->camera == nullptr) {
     result.status = "inactive";
-    result.detail = "live view is not active";
+    result.detail = impl_->inactive_detail;
+    result.recovery_action = LiveViewRecoveryActionForInactiveReason(impl_->inactive_reason);
     AddDiagnostic(result, "LiveView", "focus request rejected because live view is inactive");
     return result;
   }
@@ -1393,12 +1448,20 @@ FocusResult EdsdkLiveViewSession::focus_camera(const FocusRequest& request) {
   ResetEventState(impl_->event_state);
   if (!TriggerAutofocus(
           result, impl_->event_state, impl_->camera, request.autofocus_timeout_seconds, false)) {
+    if (IsFatalLiveViewFailureStatus(result.status)) {
+      NoteLiveViewSessionReset(result);
+      result.recovery_action = "restart_live_view";
+      impl_->inactive_reason = "session_reset";
+      impl_->inactive_detail = result.detail;
+      destroy_session_locked();
+    }
     return result;
   }
 
   result.ok = true;
   result.status = "focused";
   result.detail = "completed autofocus for " + result.camera.device_description;
+  result.recovery_action.clear();
   return result;
 }
 
@@ -1409,7 +1472,8 @@ CaptureResult EdsdkLiveViewSession::capture_photo(const CaptureRequest& request)
 
   if (!impl_->live_view_enabled || impl_->camera == nullptr) {
     result.status = "inactive";
-    result.detail = "live view is not active";
+    result.detail = impl_->inactive_detail;
+    result.recovery_action = LiveViewRecoveryActionForInactiveReason(impl_->inactive_reason);
     AddDiagnostic(result, "LiveView", "capture request rejected because live view is inactive");
     return result;
   }
@@ -1423,6 +1487,13 @@ CaptureResult EdsdkLiveViewSession::capture_photo(const CaptureRequest& request)
   ResetEventState(impl_->event_state);
 
   if (!DisableLiveView(result, impl_->camera, impl_->original_output_device, impl_->has_original_output_device)) {
+    if (IsFatalLiveViewFailureStatus(result.status)) {
+      NoteLiveViewSessionReset(result);
+      result.recovery_action = "restart_live_view";
+      impl_->inactive_reason = "session_reset";
+      impl_->inactive_detail = result.detail;
+      destroy_session_locked();
+    }
     return result;
   }
   impl_->live_view_enabled = false;
@@ -1444,8 +1515,7 @@ CaptureResult EdsdkLiveViewSession::capture_photo(const CaptureRequest& request)
     const EdsError capture_error = EdsSendCommand(impl_->camera, kEdsCameraCommand_TakePicture, 0);
     if (capture_error != EDS_ERR_OK) {
       AddDiagnostic(result, "EdsSendCommand", "failed to trigger still capture from live view session", capture_error);
-      result.status = "error";
-      result.detail = "failed to trigger still capture from live view session: " + FormatError(capture_error);
+      SetCameraOperationError(result, "failed to trigger still capture from live view session", capture_error);
     } else {
       AddDiagnostic(result,
                     "EdsSendCommand",
@@ -1478,12 +1548,25 @@ CaptureResult EdsdkLiveViewSession::capture_photo(const CaptureRequest& request)
         result.ok = false;
         result.status = "error";
         result.detail += " (live view resume failed: " + resume_result.detail + ")";
+        result.recovery_action = "restart_live_view";
       } else if (result.detail.empty()) {
         result.detail = "live view resume failed: " + resume_result.detail;
+        result.recovery_action = "restart_live_view";
       }
     }
   }
 
+  if (!result.ok && IsFatalLiveViewFailureStatus(result.status)) {
+    NoteLiveViewSessionReset(result);
+    result.recovery_action = "restart_live_view";
+    impl_->inactive_reason = "session_reset";
+    impl_->inactive_detail = result.detail;
+    destroy_session_locked();
+  }
+
+  if (result.ok) {
+    result.recovery_action.clear();
+  }
   return result;
 }
 
@@ -1504,8 +1587,7 @@ LiveViewStopResult EdsdkLiveViewSession::stop() {
     const EdsError close_error = EdsCloseSession(impl_->camera);
     if (close_error != EDS_ERR_OK) {
       AddDiagnostic(result, "EdsCloseSession", "failed to close live view camera session", close_error);
-      result.status = "error";
-      result.detail = "failed to close live view camera session: " + FormatError(close_error);
+      SetCameraOperationError(result, "failed to close live view camera session", close_error);
     } else {
       AddDiagnostic(result, "EdsCloseSession", "closed live view camera session");
     }
@@ -1517,6 +1599,8 @@ LiveViewStopResult EdsdkLiveViewSession::stop() {
     return result;
   }
 
+  impl_->inactive_reason = "stopped";
+  impl_->inactive_detail = "live view stopped";
   result.ok = true;
   result.status = "live_view_stopped";
   result.detail = "live view stopped";
@@ -1530,7 +1614,9 @@ LiveViewStatus EdsdkLiveViewSession::status() const {
   result.ok = true;
   result.active = impl_->live_view_enabled && impl_->camera != nullptr;
   result.status = result.active ? "live_view_active" : "live_view_inactive";
-  result.detail = result.active ? "live view session is active" : "live view session is inactive";
+  result.detail = result.active ? "live view session is active" : impl_->inactive_detail;
+  result.inactive_reason = result.active ? "" : impl_->inactive_reason;
+  result.recovery_action = result.active ? "" : LiveViewRecoveryActionForInactiveReason(impl_->inactive_reason);
   result.camera = impl_->camera_info;
   result.camera_index = impl_->camera_index;
   result.camera_discovery_seconds = impl_->camera_discovery_seconds;

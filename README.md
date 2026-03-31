@@ -4,9 +4,11 @@ Minimal tethered camera control prototype for a Canon M50.
 
 This repository is intentionally scoped as a control-system MVP, not a polished photobooth app. The hard problem is local camera control over USB through Canon EDSDK while keeping the host app flexible enough to map arbitrary external inputs to generic actions.
 
-Current phase: `Phase 4`
+Current phase: `Phase 5`
 
-Phase 4 close-out status: `complete on the local Canon EOS M50 setup`
+Phase 5 status: `complete on the local Canon EOS M50 setup`
+
+Last completed hardware-verified phase: `Phase 5 complete on the local Canon EOS M50 setup`
 
 Current native bridge status:
 - repository structure and constraints documentation
@@ -19,6 +21,15 @@ Current native bridge status:
 - minimal dependency-free Phase 3 browser UI in `web-ui/`
 - normalized action execution in `camera-bridge`
 - first host input source in app-host `serve --stdin-input`
+- explicit `camera_busy` conflict reporting for ownership and port-in-use failures
+- bridge operation-state endpoint at `GET /camera/operation`
+- stale live-view session reset on fatal frame/focus/capture failures
+- live-view status now exposes `inactiveReason` for reset-aware recovery state
+- live-view frame HTTP errors now preserve reset-aware detail and diagnostics
+- live-view status and frame failures now expose machine-readable `recoveryAction` hints
+- live-view-backed focus failures now expose reset-aware `recoveryAction` hints too
+- `web-ui` now consumes `recoveryAction` hints in its live preview and action detail surfaces
+- `web-ui` now shows the current bridge API target and bridge operation state, and ignores stale responses after API target switches
 
 Phase 3 hardware status on the local Canon M50:
 - direct app-host capture is verified
@@ -36,9 +47,23 @@ Phase 4 hardware status on the local Canon M50:
 - bridge-side `last-capture` state updated after stdin-triggered captures
 - browser `Space` and `Enter` now trigger the same mapped native actions through the bridge
 
+Phase 5 hardware status on the local Canon M50:
+- ownership conflicts now surface as `camera_busy`
+- the local HTTP API returns `409 Conflict` for verified busy/ownership cases
+- stale live-view sessions reset cleanly after fatal frame/focus failures
+- `GET /camera/live-view/frame` preserves reset-aware detail and diagnostics
+- `recoveryAction` hints are verified through bridge, API, and browser
+- browser recovery hints are verified for live-view session reset
+- browser bridge-target switching and operation-state visibility are verified on the local control surface
+
 Still not implemented:
 - browser-side physical input listeners
 - non-stdin native input listeners
+
+Phase 5 intentionally did not add:
+- multi-camera orchestration
+- browser-side direct device listeners
+- speculative reconnect behavior beyond the verified boring restart path
 
 ## Repository Layout
 
@@ -106,6 +131,7 @@ Current implemented API surface:
 - `GET /health`
 - `GET /input-mappings`
 - `GET /camera`
+- `GET /camera/operation`
 - `GET /camera/live-view`
 - `POST /camera/live-view/start`
 - `GET /camera/live-view/frame`
@@ -125,7 +151,7 @@ Current implemented API surface:
 
 2. Open [web-ui/index.html](/Users/goose/Documents/Playground/das_booth/web-ui/index.html) in a browser.
 
-The UI defaults to `http://127.0.0.1:8787`, polls bridge state, loads input mappings from bridge-served config, and can display the last capture when the saved file is a browser-supported image format.
+The UI defaults to `http://127.0.0.1:8787`, polls bridge state, loads input mappings from bridge-served config, and can display the last capture when the saved file is a browser-supported image format. The live preview path now fetches EVF frames through `fetch` so reset-aware JSON failures can surface operator hints such as restart or retry guidance instead of collapsing to a broken image. The browser now also shows the active bridge target and current bridge operation state so switching between local servers is explicit instead of inferred.
 
 ## Key Docs
 
@@ -136,6 +162,8 @@ The UI defaults to `http://127.0.0.1:8787`, polls bridge state, loads input mapp
 - [Phase 2 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-2-findings.md)
 - [Phase 3 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-3-findings.md)
 - [Phase 4 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-4-findings.md)
+- [Phase 5 Plan](/Users/goose/Documents/Playground/das_booth/docs/phase-5-plan.md)
+- [Phase 5 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-5-findings.md)
 - [Camera Bridge README](/Users/goose/Documents/Playground/das_booth/camera-bridge/README.md)
 
 ## Honest Constraints

@@ -5,14 +5,20 @@ const KEYBOARD_TRIGGER_COOLDOWN_MS = 1200;
 
 const state = {
   apiBase: localStorage.getItem(API_BASE_STORAGE_KEY) || DEFAULT_API_BASE,
+  apiEpoch: 0,
   liveViewActive: false,
+  liveViewDetail: "",
+  liveViewRecoveryAction: "",
   previewRequestInFlight: false,
+  previewAbortController: null,
+  previewObjectUrl: null,
   keyboardTriggerBusy: false,
   keyboardCooldownUntil: 0,
   lastTriggeredInput: "",
   timers: {
     camera: null,
     liveView: null,
+    operation: null,
     preview: null,
     lastCapture: null,
     health: null,
@@ -20,6 +26,7 @@ const state = {
   inFlight: {
     camera: false,
     liveView: false,
+    operation: false,
     lastCapture: false,
     health: false,
     mappings: false,
@@ -29,14 +36,18 @@ const state = {
 const elements = {
   apiForm: document.querySelector("#api-form"),
   apiBase: document.querySelector("#api-base"),
+  apiCurrent: document.querySelector("#api-current"),
   refreshAll: document.querySelector("#refresh-all"),
   bridgeHealth: document.querySelector("#bridge-health"),
   cameraStatus: document.querySelector("#camera-status"),
   liveViewStatus: document.querySelector("#live-view-status"),
+  operationStatus: document.querySelector("#operation-status"),
+  bridgeApiTarget: document.querySelector("#bridge-api-target"),
   cameraDetail: document.querySelector("#camera-detail"),
   cameraName: document.querySelector("#camera-name"),
   cameraPort: document.querySelector("#camera-port"),
   actionDetail: document.querySelector("#action-detail"),
+  operationDetail: document.querySelector("#operation-detail"),
   focusButton: document.querySelector("#focus-button"),
   captureButton: document.querySelector("#capture-button"),
   startLiveViewButton: document.querySelector("#start-live-view-button"),
@@ -63,16 +74,81 @@ const elements = {
   mappingsBody: document.querySelector("#mappings-body"),
 };
 
-function buildApiUrl(path, cacheBust = false) {
-  const base = state.apiBase.replace(/\/+$/, "");
+function normalizeApiBase(value) {
+  const trimmed = String(value || "").trim();
+  return (trimmed || DEFAULT_API_BASE).replace(/\/+$/, "");
+}
+
+function buildApiUrlForBase(base, path, cacheBust = false) {
+  const normalizedBase = normalizeApiBase(base);
   if (!cacheBust) {
-    return `${base}${path}`;
+    return `${normalizedBase}${path}`;
   }
-  return `${base}${path}?ts=${Date.now()}`;
+  return `${normalizedBase}${path}?ts=${Date.now()}`;
+}
+
+function buildApiUrl(path, cacheBust = false) {
+  return buildApiUrlForBase(state.apiBase, path, cacheBust);
+}
+
+function currentApiContext() {
+  return {
+    base: state.apiBase,
+    epoch: state.apiEpoch,
+  };
+}
+
+function isStaleApiContext(context) {
+  return !context || context.epoch !== state.apiEpoch || context.base !== state.apiBase;
+}
+
+function ensureSentence(text) {
+  const trimmed = String(text || "").trim();
+  if (!trimmed) {
+    return "";
+  }
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+function describeRecoveryAction(action) {
+  switch (action) {
+    case "start_live_view":
+      return "Start live view.";
+    case "restart_live_view":
+      return "Restart live view.";
+    case "retry_frame":
+      return "Retry the frame in a moment.";
+    default:
+      return "";
+  }
+}
+
+function formatDetail(detail, recoveryAction = "") {
+  const base = ensureSentence(detail);
+  const hint = describeRecoveryAction(recoveryAction);
+  if (!hint) {
+    return base || "Request failed.";
+  }
+  if (!base) {
+    return hint;
+  }
+  return `${base} Next: ${hint.charAt(0).toLowerCase()}${hint.slice(1)}`;
+}
+
+function createApiError(response, payload, fallbackDetail = "") {
+  const error = new Error(
+    formatDetail(payload?.detail || payload?.status || fallbackDetail || response.statusText, payload?.recoveryAction),
+  );
+  error.httpStatus = response.status;
+  error.status = payload?.status || "";
+  error.detail = payload?.detail || payload?.status || fallbackDetail || response.statusText;
+  error.recoveryAction = payload?.recoveryAction || "";
+  error.payload = payload;
+  return error;
 }
 
 async function requestJsonAtBase(base, path, options = {}) {
-  const response = await fetch(`${base.replace(/\/+$/, "")}${path}`, {
+  const response = await fetch(buildApiUrlForBase(base, path), {
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -91,15 +167,14 @@ async function requestJsonAtBase(base, path, options = {}) {
   }
 
   if (!response.ok) {
-    const detail = payload?.detail || payload?.status || response.statusText;
-    throw new Error(detail);
+    throw createApiError(response, payload, `Request to ${path} failed`);
   }
 
   return payload;
 }
 
-async function requestJson(path, options = {}) {
-  return requestJsonAtBase(state.apiBase, path, options);
+async function requestJson(path, options = {}, context = currentApiContext()) {
+  return requestJsonAtBase(context.base, path, options);
 }
 
 function setStatusPill(element, text, tone) {
@@ -110,6 +185,17 @@ function setStatusPill(element, text, tone) {
 
 function setActionDetail(message) {
   elements.actionDetail.textContent = message;
+}
+
+function setApiTarget(base) {
+  elements.apiBase.value = base;
+  elements.apiCurrent.textContent = `Current target: ${base}`;
+  elements.bridgeApiTarget.textContent = base;
+}
+
+function setPreviewMessage(message, placeholder = message) {
+  elements.previewCaption.textContent = message;
+  elements.previewPlaceholder.textContent = placeholder;
 }
 
 function setLastTriggeredInput(inputId, detail = "") {
@@ -125,6 +211,32 @@ function setLastTriggeredInput(inputId, detail = "") {
 function setPreviewVisibility(showImage) {
   elements.previewImage.hidden = !showImage;
   elements.previewPlaceholder.hidden = showImage;
+}
+
+function revokePreviewObjectUrl() {
+  if (!state.previewObjectUrl) {
+    return;
+  }
+  URL.revokeObjectURL(state.previewObjectUrl);
+  state.previewObjectUrl = null;
+}
+
+function cancelPreviewRequest() {
+  if (!state.previewAbortController) {
+    return;
+  }
+  state.previewAbortController.abort();
+  state.previewAbortController = null;
+}
+
+function clearPreviewFrame() {
+  revokePreviewObjectUrl();
+  elements.previewImage.removeAttribute("src");
+  setPreviewVisibility(false);
+}
+
+function isGenericActiveLiveViewDetail(detail) {
+  return detail === "live view session is active";
 }
 
 function setLastCaptureVisibility(showImage) {
@@ -154,14 +266,29 @@ function describeMappingAction(action) {
   return type;
 }
 
-function setLiveViewActive(active) {
+function updateLiveViewControls(recoveryAction = "") {
+  state.liveViewRecoveryAction = recoveryAction || "";
+  elements.startLiveViewButton.textContent =
+    recoveryAction === "restart_live_view" ? "Restart live view" : "Start live view";
+}
+
+function resetInFlightState() {
+  Object.keys(state.inFlight).forEach((key) => {
+    state.inFlight[key] = false;
+  });
+}
+
+function setLiveViewActive(active, options = {}) {
+  const { resetCaption = true } = options;
   const wasActive = state.liveViewActive;
   state.liveViewActive = active;
   if (!active) {
     state.previewRequestInFlight = false;
-    setPreviewVisibility(false);
-    elements.previewCaption.textContent = "Live view inactive.";
-    elements.previewImage.removeAttribute("src");
+    cancelPreviewRequest();
+    clearPreviewFrame();
+    if (resetCaption) {
+      setPreviewMessage("Live view inactive.", "Start live view to request EVF frames from the bridge.");
+    }
     return;
   }
 
@@ -220,12 +347,19 @@ async function refreshHealth() {
   if (state.inFlight.health) {
     return;
   }
+  const context = currentApiContext();
   state.inFlight.health = true;
   try {
-    const payload = await requestJson("/health");
+    const payload = await requestJson("/health", {}, context);
+    if (isStaleApiContext(context)) {
+      return;
+    }
     const label = payload?.ok ? "Reachable" : "Unavailable";
     setStatusPill(elements.bridgeHealth, label, payload?.ok ? "ok" : "warn");
   } catch (error) {
+    if (isStaleApiContext(context)) {
+      return;
+    }
     setStatusPill(elements.bridgeHealth, "Offline", "warn");
     setActionDetail(`Bridge health check failed: ${error.message}`);
   } finally {
@@ -240,9 +374,13 @@ async function refreshCamera() {
   if (state.inFlight.camera) {
     return;
   }
+  const context = currentApiContext();
   state.inFlight.camera = true;
   try {
-    const payload = await requestJson("/camera");
+    const payload = await requestJson("/camera", {}, context);
+    if (isStaleApiContext(context)) {
+      return;
+    }
     const connected = payload?.status === "connected" && payload?.cameras?.length;
     const camera = payload?.cameras?.[0];
     setStatusPill(elements.cameraStatus, connected ? "Connected" : "Disconnected", connected ? "ok" : "idle");
@@ -250,6 +388,9 @@ async function refreshCamera() {
     elements.cameraName.textContent = camera?.deviceDescription || "No camera detected";
     elements.cameraPort.textContent = camera?.portName || "-";
   } catch (error) {
+    if (isStaleApiContext(context)) {
+      return;
+    }
     setStatusPill(elements.cameraStatus, "Error", "warn");
     elements.cameraDetail.textContent = error.message;
     elements.cameraName.textContent = "Unknown";
@@ -263,22 +404,70 @@ async function refreshLiveViewStatus() {
   if (state.inFlight.liveView) {
     return;
   }
+  const context = currentApiContext();
   state.inFlight.liveView = true;
   try {
-    const payload = await requestJson("/camera/live-view");
+    const payload = await requestJson("/camera/live-view", {}, context);
+    if (isStaleApiContext(context)) {
+      return;
+    }
     const active = Boolean(payload?.active);
     setLiveViewActive(active);
+    const formattedDetail = formatDetail(payload?.detail || "Live view status unavailable.", payload?.recoveryAction);
+    updateLiveViewControls(payload?.recoveryAction || "");
     setStatusPill(elements.liveViewStatus, active ? "Active" : "Inactive", active ? "ok" : "idle");
-    elements.previewCaption.textContent = payload?.detail || "Live view status unavailable.";
+    if (active) {
+      if (!state.liveViewDetail || isGenericActiveLiveViewDetail(payload?.detail || "")) {
+        state.liveViewDetail = "Live preview streaming.";
+      }
+      if (!elements.previewImage.hidden) {
+        elements.previewCaption.textContent = state.liveViewDetail;
+      } else {
+        setPreviewMessage(state.liveViewDetail, "Waiting for the next EVF frame from the bridge.");
+      }
+    } else {
+      state.liveViewDetail = formattedDetail;
+      setPreviewMessage(state.liveViewDetail, state.liveViewDetail);
+    }
     if (payload?.camera?.deviceDescription) {
       elements.cameraName.textContent = payload.camera.deviceDescription;
     }
   } catch (error) {
+    if (isStaleApiContext(context)) {
+      return;
+    }
     setLiveViewActive(false);
+    state.liveViewDetail = error.message;
+    updateLiveViewControls(error.recoveryAction || "");
     setStatusPill(elements.liveViewStatus, "Error", "warn");
-    elements.previewCaption.textContent = error.message;
+    setPreviewMessage(error.message);
   } finally {
     state.inFlight.liveView = false;
+  }
+}
+
+async function refreshOperationStatus() {
+  if (state.inFlight.operation) {
+    return;
+  }
+  const context = currentApiContext();
+  state.inFlight.operation = true;
+  try {
+    const payload = await requestJson("/camera/operation", {}, context);
+    if (isStaleApiContext(context)) {
+      return;
+    }
+    const active = Boolean(payload?.active);
+    setStatusPill(elements.operationStatus, active ? "Busy" : "Idle", active ? "warn" : "idle");
+    elements.operationDetail.textContent = payload?.detail || (active ? "Bridge work in flight." : "Bridge idle.");
+  } catch (error) {
+    if (isStaleApiContext(context)) {
+      return;
+    }
+    setStatusPill(elements.operationStatus, "Error", "warn");
+    elements.operationDetail.textContent = error.message;
+  } finally {
+    state.inFlight.operation = false;
   }
 }
 
@@ -295,22 +484,83 @@ function schedulePreviewFrame(delayMs = 1200) {
   state.timers.preview = window.setTimeout(refreshPreviewFrame, delayMs);
 }
 
-function refreshPreviewFrame() {
+async function refreshPreviewFrame() {
   if (!state.liveViewActive || state.previewRequestInFlight) {
     return;
   }
 
+  const context = currentApiContext();
+  const controller = new AbortController();
   state.previewRequestInFlight = true;
-  elements.previewImage.src = buildApiUrl("/camera/live-view/frame", true);
+  state.previewAbortController = controller;
+  try {
+    const response = await fetch(buildApiUrlForBase(context.base, "/camera/live-view/frame", true), {
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (isStaleApiContext(context)) {
+      return;
+    }
+    const contentType = response.headers.get("content-type") || "";
+    if (!response.ok || !contentType.startsWith("image/")) {
+      let payload = null;
+      const text = await response.text();
+      if (text) {
+        try {
+          payload = JSON.parse(text);
+        } catch (error) {
+          payload = null;
+        }
+      }
+      throw createApiError(response, payload, "Live view frame request failed");
+    }
+
+    const blob = await response.blob();
+    if (isStaleApiContext(context)) {
+      return;
+    }
+    revokePreviewObjectUrl();
+    state.previewObjectUrl = URL.createObjectURL(blob);
+    elements.previewImage.src = state.previewObjectUrl;
+    setPreviewVisibility(true);
+    state.liveViewDetail = "Live preview streaming.";
+    elements.previewCaption.textContent = state.liveViewDetail;
+    schedulePreviewFrame();
+  } catch (error) {
+    if (error.name === "AbortError" || isStaleApiContext(context)) {
+      return;
+    }
+    if (error.recoveryAction === "restart_live_view" || error.recoveryAction === "start_live_view") {
+      setLiveViewActive(false, { resetCaption: false });
+      updateLiveViewControls(error.recoveryAction);
+      window.setTimeout(() => {
+        refreshLiveViewStatus();
+      }, 0);
+    } else {
+      clearPreviewFrame();
+    }
+    state.liveViewDetail = error.message;
+    setPreviewMessage(error.message);
+    schedulePreviewFrame(error.recoveryAction === "retry_frame" ? 900 : 1800);
+  } finally {
+    if (state.previewAbortController === controller) {
+      state.previewAbortController = null;
+    }
+    state.previewRequestInFlight = false;
+  }
 }
 
 async function refreshLastCapture() {
   if (state.inFlight.lastCapture) {
     return;
   }
+  const context = currentApiContext();
   state.inFlight.lastCapture = true;
   try {
-    const payload = await requestJson("/camera/last-capture");
+    const payload = await requestJson("/camera/last-capture", {}, context);
+    if (isStaleApiContext(context)) {
+      return;
+    }
     if (!payload?.hasCapture) {
       elements.lastCaptureMeta.textContent = "No capture recorded yet.";
       elements.lastCapturePath.textContent = "-";
@@ -324,7 +574,7 @@ async function refreshLastCapture() {
       ? `Latest result from ${result.camera.deviceDescription}`
       : "Latest saved capture";
     elements.lastCapturePath.textContent = result.savedPath || "-";
-    elements.lastCaptureDetail.textContent = result.detail || "Capture finished.";
+    elements.lastCaptureDetail.textContent = formatDetail(result.detail || "Capture finished.", result.recoveryAction);
     if (isBrowserRenderableCapture(result.savedPath)) {
       elements.lastCaptureImage.src = buildApiUrl("/camera/last-capture/file", true);
     } else {
@@ -333,6 +583,9 @@ async function refreshLastCapture() {
         "Captured successfully, but the saved file format is not browser-renderable. The saved path is shown below.";
     }
   } catch (error) {
+    if (isStaleApiContext(context)) {
+      return;
+    }
     elements.lastCaptureMeta.textContent = "Capture status unavailable.";
     elements.lastCaptureDetail.textContent = error.message;
     setLastCaptureVisibility(false);
@@ -345,9 +598,13 @@ async function refreshMappings() {
   if (state.inFlight.mappings) {
     return;
   }
+  const context = currentApiContext();
   state.inFlight.mappings = true;
   try {
-    const payload = await requestJson("/input-mappings");
+    const payload = await requestJson("/input-mappings", {}, context);
+    if (isStaleApiContext(context)) {
+      return;
+    }
     const mappings = payload?.mappings || [];
     if (!mappings.length) {
       elements.mappingsBody.innerHTML = '<tr><td colspan="3">No mappings configured.</td></tr>';
@@ -366,6 +623,9 @@ async function refreshMappings() {
       )
       .join("");
   } catch (error) {
+    if (isStaleApiContext(context)) {
+      return;
+    }
     elements.mappingsBody.innerHTML = `<tr><td colspan="3">${error.message}</td></tr>`;
   } finally {
     state.inFlight.mappings = false;
@@ -373,49 +633,80 @@ async function refreshMappings() {
 }
 
 async function refreshAll() {
-  await Promise.all([refreshHealth(), refreshCamera(), refreshLiveViewStatus(), refreshLastCapture(), refreshMappings()]);
+  await Promise.all([
+    refreshHealth(),
+    refreshCamera(),
+    refreshLiveViewStatus(),
+    refreshOperationStatus(),
+    refreshLastCapture(),
+    refreshMappings(),
+  ]);
 }
 
 async function postFocus() {
-  const payload = await requestJson("/camera/focus", {
-    method: "POST",
-    body: JSON.stringify({
-      autofocusTimeoutSeconds: 5,
-      discoverySeconds: DEFAULT_DISCOVERY_SECONDS,
-    }),
-  });
-  setActionDetail(payload?.detail || "Focus command accepted.");
-  await Promise.all([refreshCamera(), refreshLiveViewStatus()]);
+  const context = currentApiContext();
+  const payload = await requestJson(
+    "/camera/focus",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        autofocusTimeoutSeconds: 5,
+        discoverySeconds: DEFAULT_DISCOVERY_SECONDS,
+      }),
+    },
+    context,
+  );
+  if (isStaleApiContext(context)) {
+    return;
+  }
+  setActionDetail(formatDetail(payload?.detail || "Focus command accepted."));
+  await Promise.all([refreshCamera(), refreshLiveViewStatus(), refreshOperationStatus()]);
 }
 
 async function postCapture() {
-  const payload = await requestJson("/camera/capture", {
-    method: "POST",
-    body: JSON.stringify({
-      outputDir: elements.outputDir.value.trim() || "/tmp/das-booth-captures",
-      autofocus: elements.captureAutofocus.checked,
-      allowAutofocusFailure: elements.allowAutofocusFailure.checked,
-      discoverySeconds: DEFAULT_DISCOVERY_SECONDS,
-    }),
-  });
-  setActionDetail(payload?.detail || "Capture command accepted.");
-  await Promise.all([refreshLastCapture(), refreshLiveViewStatus(), refreshCamera()]);
+  const context = currentApiContext();
+  const payload = await requestJson(
+    "/camera/capture",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        outputDir: elements.outputDir.value.trim() || "/tmp/das-booth-captures",
+        autofocus: elements.captureAutofocus.checked,
+        allowAutofocusFailure: elements.allowAutofocusFailure.checked,
+        discoverySeconds: DEFAULT_DISCOVERY_SECONDS,
+      }),
+    },
+    context,
+  );
+  if (isStaleApiContext(context)) {
+    return;
+  }
+  setActionDetail(formatDetail(payload?.detail || "Capture command accepted.", payload?.recoveryAction));
+  await Promise.all([refreshLastCapture(), refreshLiveViewStatus(), refreshCamera(), refreshOperationStatus()]);
 }
 
 async function postInputTrigger(inputId) {
   if (!inputId) {
     throw new Error("Input ID is required.");
   }
+  const context = currentApiContext();
   setLastTriggeredInput(inputId, "sending");
-  const payload = await requestJson("/input/trigger", {
-    method: "POST",
-    body: JSON.stringify({
-      input: inputId,
-    }),
-  });
+  const payload = await requestJson(
+    "/input/trigger",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        input: inputId,
+      }),
+    },
+    context,
+  );
+  if (isStaleApiContext(context)) {
+    return;
+  }
   setLastTriggeredInput(inputId, "sent");
-  setActionDetail(payload?.detail || `Triggered mapped input ${inputId}.`);
-  await Promise.all([refreshLastCapture(), refreshLiveViewStatus(), refreshCamera(), refreshMappings()]);
+  setActionDetail(formatDetail(payload?.detail || `Triggered mapped input ${inputId}.`, payload?.recoveryAction));
+  await Promise.all([refreshLastCapture(), refreshLiveViewStatus(), refreshCamera(), refreshOperationStatus(), refreshMappings()]);
 }
 
 function isEditableElement(element) {
@@ -480,24 +771,40 @@ function handleDocumentKeydown(event) {
 }
 
 async function startLiveView() {
-  const payload = await requestJson("/camera/live-view/start", {
-    method: "POST",
-    body: JSON.stringify({
-      discoverySeconds: DEFAULT_DISCOVERY_SECONDS,
-    }),
-  });
-  setActionDetail(payload?.detail || "Live view started.");
-  await refreshLiveViewStatus();
+  const context = currentApiContext();
+  const payload = await requestJson(
+    "/camera/live-view/start",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        discoverySeconds: DEFAULT_DISCOVERY_SECONDS,
+      }),
+    },
+    context,
+  );
+  if (isStaleApiContext(context)) {
+    return;
+  }
+  setActionDetail(formatDetail(payload?.detail || "Live view started.", payload?.recoveryAction));
+  await Promise.all([refreshLiveViewStatus(), refreshOperationStatus()]);
   refreshPreviewFrame();
 }
 
 async function stopLiveView() {
-  const payload = await requestJson("/camera/live-view/stop", {
-    method: "POST",
-    body: JSON.stringify({}),
-  });
-  setActionDetail(payload?.detail || "Live view stopped.");
-  await refreshLiveViewStatus();
+  const context = currentApiContext();
+  const payload = await requestJson(
+    "/camera/live-view/stop",
+    {
+      method: "POST",
+      body: JSON.stringify({}),
+    },
+    context,
+  );
+  if (isStaleApiContext(context)) {
+    return;
+  }
+  setActionDetail(formatDetail(payload?.detail || "Live view stopped."));
+  await Promise.all([refreshLiveViewStatus(), refreshOperationStatus()]);
 }
 
 function installTimers() {
@@ -505,6 +812,7 @@ function installTimers() {
   state.timers.health = window.setInterval(refreshHealth, 30000);
   state.timers.camera = window.setInterval(refreshCamera, 12000);
   state.timers.liveView = window.setInterval(refreshLiveViewStatus, 3000);
+  state.timers.operation = window.setInterval(refreshOperationStatus, 1500);
   state.timers.lastCapture = window.setInterval(refreshLastCapture, 6000);
   schedulePreviewFrame();
 }
@@ -518,13 +826,34 @@ function clearTimers() {
   });
 }
 
+function resetStatusSurface() {
+  setStatusPill(elements.bridgeHealth, "Checking", "idle");
+  setStatusPill(elements.cameraStatus, "Unknown", "idle");
+  setStatusPill(elements.liveViewStatus, "Inactive", "idle");
+  setStatusPill(elements.operationStatus, "Idle", "idle");
+  elements.cameraDetail.textContent = "Waiting for bridge response.";
+  elements.cameraName.textContent = "No camera detected";
+  elements.cameraPort.textContent = "-";
+  elements.operationDetail.textContent = "Waiting for bridge response.";
+}
+
 function applyApiBase(value) {
-  state.apiBase = value.replace(/\/+$/, "");
+  state.apiBase = normalizeApiBase(value);
+  state.apiEpoch += 1;
+  resetInFlightState();
+  clearTimers();
+  state.liveViewActive = false;
+  state.liveViewDetail = "";
+  state.previewRequestInFlight = false;
+  cancelPreviewRequest();
+  updateLiveViewControls("");
   localStorage.setItem(API_BASE_STORAGE_KEY, state.apiBase);
-  elements.apiBase.value = state.apiBase;
+  setApiTarget(state.apiBase);
   setActionDetail(`Using bridge API at ${state.apiBase}`);
-  setPreviewVisibility(false);
+  clearPreviewFrame();
+  setPreviewMessage("Live view inactive.", "Start live view to request EVF frames from the bridge.");
   setLastCaptureVisibility(false);
+  resetStatusSurface();
   refreshAll();
   installTimers();
   updateKeyboardStatus();
@@ -553,19 +882,6 @@ async function initializeApp() {
 
   applyApiBase(initialBase);
 }
-
-elements.previewImage.addEventListener("load", () => {
-  state.previewRequestInFlight = false;
-  setPreviewVisibility(true);
-  schedulePreviewFrame();
-});
-
-elements.previewImage.addEventListener("error", () => {
-  state.previewRequestInFlight = false;
-  setPreviewVisibility(false);
-  elements.previewCaption.textContent = "Live view frame not ready yet.";
-  schedulePreviewFrame(1800);
-});
 
 elements.lastCaptureImage.addEventListener("load", () => {
   setLastCaptureVisibility(true);

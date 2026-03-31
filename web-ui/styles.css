@@ -90,6 +90,7 @@ h2 {
 
 .hero-copy,
 .mini-copy,
+.api-current,
 .label,
 dd,
 th,
@@ -107,6 +108,11 @@ td {
 .capture-form {
   display: grid;
   gap: 10px;
+}
+
+.api-current {
+  line-height: 1.4;
+  word-break: break-all;
 }
 
 .input-trigger-form {
@@ -203,7 +209,7 @@ button.ghost:hover {
 
 .status-strip {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 16px;
 }
@@ -366,10 +372,13 @@ td {
 
 @media (max-width: 960px) {
   .hero-header,
-  .status-strip,
-  .keyboard-strip,
   .facts {
     grid-template-columns: 1fr;
+  }
+
+  .status-strip,
+  .keyboard-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .status-panel,
@@ -378,5 +387,12 @@ td {
   .capture-panel,
   .mappings-panel {
     grid-column: span 12;
+  }
+}
+
+@media (max-width: 640px) {
+  .status-strip,
+  .keyboard-strip {
+    grid-template-columns: 1fr;
   }
 }

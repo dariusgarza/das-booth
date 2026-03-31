@@ -44,6 +44,7 @@ struct FocusResult {
   bool ok = false;
   std::string status;
   std::string detail;
+  std::string recovery_action;
   CameraInfo camera;
   std::vector<BridgeDiagnostic> diagnostics;
 };
@@ -63,6 +64,7 @@ struct CaptureResult {
   bool ok = false;
   std::string status;
   std::string detail;
+  std::string recovery_action;
   CameraInfo camera;
   std::string saved_path;
   std::vector<std::string> saved_paths;
@@ -87,6 +89,7 @@ struct LiveViewFrameResult {
   bool ok = false;
   std::string status;
   std::string detail;
+  std::string recovery_action;
   CameraInfo camera;
   std::vector<std::uint8_t> jpeg_bytes;
   std::vector<BridgeDiagnostic> diagnostics;
@@ -104,6 +107,8 @@ struct LiveViewStatus {
   bool active = false;
   std::string status;
   std::string detail;
+  std::string inactive_reason;
+  std::string recovery_action;
   CameraInfo camera;
   int camera_index = 0;
   int camera_discovery_seconds = 5;
