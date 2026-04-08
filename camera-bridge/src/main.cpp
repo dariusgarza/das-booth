@@ -37,7 +37,7 @@ void PrintUsage(std::ostream& stream) {
   stream << "                         [--capture-timeout <seconds>]\n";
   stream << "  camera-bridge serve [--host <ipv4>] [--port <port>] [--output-dir <path>]\n";
   stream << "                      [--discovery-seconds <seconds>] [--input-mappings <path>]\n";
-  stream << "                      [--stdin-input]\n";
+  stream << "                      [--hid-input]\n";
 }
 
 bool ParsePositiveInt(const char* value, const char* flag, int& out_value) {
@@ -208,8 +208,8 @@ bool ParseServeArgs(int argc, char* argv[], int start_index, ApiServerOptions& o
       continue;
     }
 
-    if (arg == "--stdin-input") {
-      options.enable_stdin_input = true;
+    if (arg == "--hid-input") {
+      options.native_input_source = NativeInputSource::Hid;
       continue;
     }
 

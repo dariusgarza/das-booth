@@ -41,6 +41,7 @@ add_executable(camera_bridge_cli
   src/main.cpp
   src/camera_api_server.cpp
   src/edsdk_bridge.cpp
+  src/native_input.cpp
   src/normalized_actions.cpp
 )
 
@@ -56,7 +57,7 @@ target_include_directories(camera_bridge_cli
 
 if(APPLE)
   target_compile_definitions(camera_bridge_cli PRIVATE __MACOS__)
-  target_link_libraries(camera_bridge_cli PRIVATE "-framework CoreFoundation")
+  target_link_libraries(camera_bridge_cli PRIVATE "-framework CoreFoundation" "-framework IOKit")
 endif()
 
 target_link_libraries(camera_bridge_cli PRIVATE canon_edsdk)
@@ -69,6 +70,8 @@ if(APPLE)
     src/main_macos.mm
     src/camera_api_server.cpp
     src/edsdk_bridge.cpp
+    src/native_input.cpp
+    src/native_input_macos.mm
     src/normalized_actions.cpp
   )
 
@@ -108,7 +111,7 @@ if(APPLE)
   )
 
   target_compile_definitions(camera_bridge_app PRIVATE __MACOS__)
-  target_link_libraries(camera_bridge_app PRIVATE canon_edsdk "-framework AppKit" "-framework CoreFoundation")
+  target_link_libraries(camera_bridge_app PRIVATE canon_edsdk "-framework AppKit" "-framework CoreFoundation" "-framework IOKit")
 
   add_custom_command(TARGET camera_bridge_app POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy
@@ -143,4 +146,8 @@ if(APPLE)
       )
     endif()
   endif()
+endif()
+
+if(APPLE)
+  target_sources(camera_bridge_cli PRIVATE src/native_input_macos.mm)
 endif()

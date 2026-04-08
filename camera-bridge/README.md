@@ -123,8 +123,16 @@ http://127.0.0.1:8787
 Example app-host server command:
 
 ```bash
-./build/camera-bridge/camera-bridge-app.app/Contents/MacOS/camera-bridge-app serve --port 8787
+./build/camera-bridge/camera-bridge-app.app/Contents/MacOS/camera-bridge-app serve --port 8787 --hid-input
 ```
+
+The current Phase 6 native-input scaffold listens for macOS HID keyboard events and normalizes:
+
+- backtick -> `KEY_BACKTICK`
+- `=` -> `KEY_EQUALS`
+
+This listener path is now hardware-verified against the local EOS M50 on both the local keyboard
+and Flipper Zero Bluetooth HID keyboard mode.
 
 Example capture request:
 

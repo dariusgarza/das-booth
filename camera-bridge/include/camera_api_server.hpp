@@ -2,6 +2,8 @@
 
 #include <string>
 
+#include "native_input.hpp"
+
 class EdsdkBridge;
 
 struct ApiServerOptions {
@@ -10,7 +12,7 @@ struct ApiServerOptions {
   std::string default_output_directory = "/tmp/das-booth-captures";
   std::string input_mappings_path = "config/input-mappings.json";
   int camera_discovery_seconds = 10;
-  bool enable_stdin_input = false;
+  NativeInputSource native_input_source = NativeInputSource::Disabled;
 };
 
 class CameraApiServer {

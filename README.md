@@ -1,14 +1,26 @@
 # photobooth-tether
 
+```text
+   ____   ___   _____      ____   ____   ____  ______ __  __
+  / __ \ /   | / ___/     / __ ) / __ \ / __ \/_  __// / / /
+ / / / // /| | \__ \     / __  |/ / / // / / / / /  / /_/ / 
+/ /_/ // ___ |___/ /    / /_/ // /_/ // /_/ / / /  / __  /  
+\____//_/  |_/____/    /_____/ \____/ \____/ /_/  /_/ /_/   
+```
+
 Minimal tethered camera control prototype for a Canon M50.
 
 This repository is intentionally scoped as a control-system MVP, not a polished photobooth app. The hard problem is local camera control over USB through Canon EDSDK while keeping the host app flexible enough to map arbitrary external inputs to generic actions.
 
-Current phase: `Phase 5`
+Current phase: `Phase 7 planning`
 
 Phase 5 status: `complete on the local Canon EOS M50 setup`
 
-Last completed hardware-verified phase: `Phase 5 complete on the local Canon EOS M50 setup`
+Phase 6 status: `complete on the local Canon EOS M50 setup`
+
+Phase 7 target: `operator-facing cleanup so the browser surface matches the verified HID runtime`
+
+Last completed hardware-verified phase: `Phase 6 complete on the local Canon EOS M50 setup`
 
 Current native bridge status:
 - repository structure and constraints documentation
@@ -20,7 +32,9 @@ Current native bridge status:
 - initial live-view session and frame API for Phase 3 integration
 - minimal dependency-free Phase 3 browser UI in `web-ui/`
 - normalized action execution in `camera-bridge`
-- first host input source in app-host `serve --stdin-input`
+- Phase 6 macOS HID keyboard listener in app-host `serve --hid-input`
+- laptop keyboard HID trigger verified on the local EOS M50
+- Flipper Zero Bluetooth HID keyboard trigger verified on the local EOS M50
 - explicit `camera_busy` conflict reporting for ownership and port-in-use failures
 - bridge operation-state endpoint at `GET /camera/operation`
 - stale live-view session reset on fatal frame/focus/capture failures
@@ -56,9 +70,17 @@ Phase 5 hardware status on the local Canon M50:
 - browser recovery hints are verified for live-view session reset
 - browser bridge-target switching and operation-state visibility are verified on the local control surface
 
+Phase 6 hardware status on the local Canon M50:
+- app-host `serve --hid-input` detects the internal keyboard and Flipper Zero Bluetooth HID keyboard
+- backtick maps to `KEY_BACKTICK` and triggers still capture
+- equals maps to `KEY_EQUALS` and triggers focus
+- Flipper Zero Bluetooth HID backtick triggers still capture through the same bridge path
+- duplicate native input repeats are suppressed enough for single-button use
+- latest verified HID-triggered captures included `/tmp/das-booth-captures/IMG_0001-7.JPG`
+
 Still not implemented:
 - browser-side physical input listeners
-- non-stdin native input listeners
+- broad HID coverage beyond the small verified key set
 
 Phase 5 intentionally did not add:
 - multi-camera orchestration
@@ -120,12 +142,13 @@ On this Mac, the signed non-sandbox macOS app host remains the preferred runtime
 6. Or run the local API on the app host:
 
 ```bash
-./build/camera-bridge/camera-bridge-app.app/Contents/MacOS/camera-bridge-app serve --port 8787 --stdin-input
+./build/camera-bridge/camera-bridge-app.app/Contents/MacOS/camera-bridge-app serve --port 8787 --hid-input
 ```
 
-With `--stdin-input` enabled in a terminal:
-- press `Space` to emit `KEY_SPACE` and trigger the mapped capture action
-- press `Return` to emit `KEY_ENTER` and trigger the mapped focus action
+With `--hid-input` enabled:
+- press backtick on a matched keyboard HID device to emit `KEY_BACKTICK`
+- press `=` on a matched keyboard HID device to emit `KEY_EQUALS`
+- this Phase 6 HID path is hardware-verified on the local keyboard and Flipper Zero Bluetooth HID keyboard
 
 Current implemented API surface:
 - `GET /health`
@@ -164,6 +187,9 @@ The UI defaults to `http://127.0.0.1:8787`, polls bridge state, loads input mapp
 - [Phase 4 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-4-findings.md)
 - [Phase 5 Plan](/Users/goose/Documents/Playground/das_booth/docs/phase-5-plan.md)
 - [Phase 5 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-5-findings.md)
+- [Phase 6 Plan](/Users/goose/Documents/Playground/das_booth/docs/phase-6-plan.md)
+- [Phase 6 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-6-findings.md)
+- [Phase 7 Plan](/Users/goose/Documents/Playground/das_booth/docs/phase-7-plan.md)
 - [Camera Bridge README](/Users/goose/Documents/Playground/das_booth/camera-bridge/README.md)
 
 ## Honest Constraints

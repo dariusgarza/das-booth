@@ -2,9 +2,9 @@
   "version": 2,
   "mappings": [
     {
-      "id": "stdin-space-capture",
-      "input": "KEY_SPACE",
-      "source": "stdin-keyboard",
+      "id": "hid-backtick-capture",
+      "input": "KEY_BACKTICK",
+      "source": "hid-keyboard",
       "enabled": true,
       "action": {
         "type": "CAPTURE",
@@ -18,9 +18,9 @@
       }
     },
     {
-      "id": "stdin-enter-focus",
-      "input": "KEY_ENTER",
-      "source": "stdin-keyboard",
+      "id": "hid-equals-focus",
+      "input": "KEY_EQUALS",
+      "source": "hid-keyboard",
       "enabled": true,
       "action": {
         "type": "FOCUS",

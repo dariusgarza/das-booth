@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <unordered_map>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -36,14 +37,12 @@
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
-#include <termios.h>
 #include <unistd.h>
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
-#include <termios.h>
 #include <unistd.h>
 #endif
 
@@ -93,6 +92,24 @@ struct PendingRequest {
   std::condition_variable condition;
 };
 
+enum class InputDispatchStatus {
+  Executed,
+  ConfigError,
+  NotMapped,
+};
+
+struct InputDispatchResult {
+  InputDispatchStatus status = InputDispatchStatus::ConfigError;
+  std::string input_id;
+  std::string config_error_detail;
+  std::vector<InputMapping> mappings;
+  std::vector<ActionExecutionResult> results;
+};
+
+struct NativeInputThrottleState {
+  std::unordered_map<std::string, std::uint64_t> last_seen_input_at_ms;
+};
+
 class SocketLifetime {
  public:
   explicit SocketLifetime(SocketHandle handle) : handle_(handle) {}
@@ -136,6 +153,21 @@ std::uint64_t CurrentUnixTimeMs() {
   return static_cast<std::uint64_t>(now.time_since_epoch().count());
 }
 
+bool ShouldThrottleNativeInput(NativeInputThrottleState& state,
+                               std::string_view input_id,
+                               std::uint64_t now_ms,
+                               std::uint64_t cooldown_ms) {
+  const std::string key(input_id);
+  const auto existing = state.last_seen_input_at_ms.find(key);
+  const bool should_throttle =
+      existing != state.last_seen_input_at_ms.end() && now_ms - existing->second < cooldown_ms;
+  state.last_seen_input_at_ms[key] = now_ms;
+  if (should_throttle) {
+    return true;
+  }
+  return false;
+}
+
 void SetBridgeOperationActive(BridgeOperationState& state, std::string name, std::string detail) {
   std::lock_guard<std::mutex> lock(state.mutex);
   state.active = true;
@@ -152,6 +184,11 @@ void SetBridgeOperationIdle(BridgeOperationState& state) {
   state.started_at_unix_ms = 0;
 }
 
+bool IsBridgeOperationActive(const BridgeOperationState& state) {
+  std::lock_guard<std::mutex> lock(state.mutex);
+  return state.active;
+}
+
 class ScopedBridgeOperation {
  public:
   ScopedBridgeOperation(BridgeOperationState& state, std::string name, std::string detail) : state_(state) {
@@ -163,45 +200,6 @@ class ScopedBridgeOperation {
  private:
   BridgeOperationState& state_;
 };
-
-#ifndef _WIN32
-class ScopedTerminalMode {
- public:
-  ~ScopedTerminalMode() {
-    if (active_) {
-      tcsetattr(STDIN_FILENO, TCSANOW, &original_);
-    }
-  }
-
-  bool Enable(std::string& error_detail) {
-    if (!isatty(STDIN_FILENO)) {
-      error_detail = "stdin is not a tty";
-      return false;
-    }
-
-    if (tcgetattr(STDIN_FILENO, &original_) != 0) {
-      error_detail = "failed to read terminal mode";
-      return false;
-    }
-
-    termios raw_mode = original_;
-    raw_mode.c_lflag &= static_cast<tcflag_t>(~(ICANON | ECHO));
-    raw_mode.c_cc[VMIN] = 0;
-    raw_mode.c_cc[VTIME] = 1;
-    if (tcsetattr(STDIN_FILENO, TCSANOW, &raw_mode) != 0) {
-      error_detail = "failed to enable raw terminal mode";
-      return false;
-    }
-
-    active_ = true;
-    return true;
-  }
-
- private:
-  bool active_ = false;
-  termios original_ {};
-};
-#endif
 
 std::string EscapeJson(std::string_view input) {
   std::string escaped;
@@ -821,17 +819,6 @@ void RememberCaptureState(CaptureState& capture_state,
   capture_state.last_result = result;
 }
 
-std::optional<std::string> NormalizeStdinInput(char character) {
-  if (character == ' ') {
-    return "KEY_SPACE";
-  }
-  if (character == '\n' || character == '\r') {
-    return "KEY_ENTER";
-  }
-
-  return std::nullopt;
-}
-
 void PrintInputActionResult(const InputMapping& mapping, const ActionExecutionResult& result) {
   std::cout << "camera-bridge: input mapping " << mapping.id << ' '
             << (result.ok ? "completed" : "failed")
@@ -845,84 +832,105 @@ void PrintInputActionResult(const InputMapping& mapping, const ActionExecutionRe
   std::cout << '\n';
 }
 
-void RunStdinInputLoop(const ApiServerOptions& options,
-                       const EdsdkBridge& bridge,
-                       EdsdkLiveViewSession& live_view_session,
-                       CaptureState& capture_state,
-                       BridgeOperationState& operation_state,
-                       std::mutex& capture_mutex,
-                       std::mutex& action_mutex) {
-#ifdef _WIN32
-  (void)options;
-  (void)bridge;
-  (void)live_view_session;
-  (void)capture_state;
-  (void)capture_mutex;
-  (void)action_mutex;
-  std::cerr << "camera-bridge: stdin input is not implemented on Windows\n";
-#else
-  ScopedTerminalMode terminal_mode;
-  std::string error_detail;
-  if (!terminal_mode.Enable(error_detail)) {
-    std::cerr << "camera-bridge: stdin input disabled: " << error_detail << '\n';
+InputDispatchResult DispatchMappedInput(const ApiServerOptions& options,
+                                        std::string input_id,
+                                        std::string_view source_label,
+                                        std::string operation_name,
+                                        std::string operation_detail,
+                                        const EdsdkBridge& bridge,
+                                        EdsdkLiveViewSession& live_view_session,
+                                        CaptureState& capture_state,
+                                        BridgeOperationState& operation_state,
+                                        std::mutex& capture_mutex,
+                                        std::mutex& action_mutex) {
+  InputDispatchResult result;
+  result.input_id = std::move(input_id);
+
+  InputMappingsConfig config;
+  if (!LoadInputMappings(options.input_mappings_path,
+                         options.default_output_directory,
+                         options.camera_discovery_seconds,
+                         config,
+                         result.config_error_detail)) {
+    result.status = InputDispatchStatus::ConfigError;
+    return result;
+  }
+
+  result.mappings = FindInputMappings(config, result.input_id);
+  if (result.mappings.empty()) {
+    result.status = InputDispatchStatus::NotMapped;
+    return result;
+  }
+
+  result.results.reserve(result.mappings.size());
+  {
+    std::lock_guard<std::mutex> lock(action_mutex);
+    ScopedBridgeOperation operation_scope(
+        operation_state, std::move(operation_name), std::move(operation_detail));
+    for (const InputMapping& mapping : result.mappings) {
+      std::cout << "camera-bridge: " << source_label << ' ' << result.input_id
+                << " -> " << DescribeNormalizedAction(mapping.action) << '\n';
+      ActionExecutionResult action_result = ExecuteNormalizedAction(
+          mapping.action, bridge, live_view_session, [](const BridgeDiagnostic& diagnostic) {
+            PrintLiveDiagnostic(diagnostic);
+          });
+      RememberCaptureState(capture_state, capture_mutex, action_result.capture_result);
+      PrintInputActionResult(mapping, action_result);
+      result.results.push_back(std::move(action_result));
+    }
+  }
+
+  result.status = InputDispatchStatus::Executed;
+  return result;
+}
+
+int TriggerInputResponseStatusCode(const InputDispatchResult& result) {
+  if (result.status != InputDispatchStatus::Executed) {
+    return 500;
+  }
+
+  const bool ok = std::all_of(result.results.begin(), result.results.end(), [](const ActionExecutionResult& entry) {
+    return entry.ok;
+  });
+  if (ok) {
+    return 200;
+  }
+
+  const bool conflict = std::any_of(result.results.begin(), result.results.end(), [](const ActionExecutionResult& entry) {
+    return IsConflictStatus(entry.status);
+  });
+  return conflict ? 409 : 500;
+}
+
+void HandleNativeInputEvent(const NativeInputEvent& event,
+                            const ApiServerOptions& options,
+                            const EdsdkBridge& bridge,
+                            EdsdkLiveViewSession& live_view_session,
+                            CaptureState& capture_state,
+                            BridgeOperationState& operation_state,
+                            std::mutex& capture_mutex,
+                            std::mutex& action_mutex) {
+  InputDispatchResult result = DispatchMappedInput(options,
+                                                   event.input_id,
+                                                   event.source_name,
+                                                   "native_input",
+                                                   event.source_name + " " + event.input_id,
+                                                   bridge,
+                                                   live_view_session,
+                                                   capture_state,
+                                                   operation_state,
+                                                   capture_mutex,
+                                                   action_mutex);
+  if (result.status == InputDispatchStatus::ConfigError) {
+    std::cerr << "camera-bridge: " << event.source_name
+              << " failed to load input mappings: " << result.config_error_detail << '\n';
     return;
   }
 
-  std::cout << "camera-bridge: stdin keyboard input enabled (space => KEY_SPACE, return => KEY_ENTER)\n";
-
-  while (!g_should_stop.load()) {
-    char character = 0;
-    const ssize_t received = read(STDIN_FILENO, &character, 1);
-    if (received == 0) {
-      continue;
-    }
-    if (received < 0) {
-      if (errno == EINTR) {
-        continue;
-      }
-      std::cerr << "camera-bridge: stdin input read failed: " << std::strerror(errno) << '\n';
-      return;
-    }
-
-    const std::optional<std::string> input_id = NormalizeStdinInput(character);
-    if (!input_id.has_value()) {
-      continue;
-    }
-
-    InputMappingsConfig config;
-    if (!LoadInputMappings(options.input_mappings_path,
-                           options.default_output_directory,
-                           options.camera_discovery_seconds,
-                           config,
-                           error_detail)) {
-      std::cerr << "camera-bridge: failed to load input mappings: " << error_detail << '\n';
-      continue;
-    }
-
-    const std::vector<InputMapping> matches = FindInputMappings(config, *input_id);
-    if (matches.empty()) {
-      std::cout << "camera-bridge: stdin input " << *input_id << " has no enabled mapping\n";
-      continue;
-    }
-
-    for (const InputMapping& mapping : matches) {
-      std::cout << "camera-bridge: stdin input " << *input_id << " -> " << DescribeNormalizedAction(mapping.action)
-                << '\n';
-      ActionExecutionResult result;
-      {
-        std::lock_guard<std::mutex> lock(action_mutex);
-        ScopedBridgeOperation operation_scope(
-            operation_state, "stdin_input", "stdin input " + *input_id + " -> " + DescribeNormalizedAction(mapping.action));
-        result = ExecuteNormalizedAction(
-            mapping.action, bridge, live_view_session, [](const BridgeDiagnostic& diagnostic) {
-              PrintLiveDiagnostic(diagnostic);
-            });
-      }
-      RememberCaptureState(capture_state, capture_mutex, result.capture_result);
-      PrintInputActionResult(mapping, result);
-    }
+  if (result.status == InputDispatchStatus::NotMapped) {
+    std::cout << "camera-bridge: " << event.source_name << ' ' << event.input_id
+              << " has no enabled mapping\n";
   }
-#endif
 }
 
 CaptureRequest CaptureRequestFromBody(std::string_view body, const ApiServerOptions& options) {
@@ -1010,56 +1018,38 @@ HttpResponse HandleRequest(const HttpRequest& request,
                           "{\"ok\":false,\"status\":\"bad_request\",\"detail\":\"input is required\"}");
     }
 
-    InputMappingsConfig config;
-    std::string error_detail;
-    if (!LoadInputMappings(options.input_mappings_path,
-                           options.default_output_directory,
-                           options.camera_discovery_seconds,
-                           config,
-                           error_detail)) {
+    InputDispatchResult result = DispatchMappedInput(options,
+                                                     *input_id,
+                                                     "mapped input",
+                                                     "input_trigger",
+                                                     "triggering mapped input " + *input_id,
+                                                     bridge,
+                                                     live_view_session,
+                                                     capture_state,
+                                                     operation_state,
+                                                     capture_mutex,
+                                                     action_mutex);
+
+    if (result.status == InputDispatchStatus::ConfigError) {
       return JsonResponse(500,
                           "Internal Server Error",
                           "{\"ok\":false,\"status\":\"error\",\"detail\":\"failed to load input mappings config: " +
-                              EscapeJson(error_detail) + "\"}");
+                              EscapeJson(result.config_error_detail) + "\"}");
     }
 
-    const std::vector<InputMapping> mappings = FindInputMappings(config, *input_id);
-    if (mappings.empty()) {
+    if (result.status == InputDispatchStatus::NotMapped) {
       return JsonResponse(404,
                           "Not Found",
                           "{\"ok\":false,\"status\":\"not_mapped\",\"detail\":\"no enabled mapping exists for input " +
                               EscapeJson(*input_id) + "\"}");
     }
 
-    std::vector<ActionExecutionResult> results;
-    results.reserve(mappings.size());
-    {
-      std::lock_guard<std::mutex> lock(action_mutex);
-      ScopedBridgeOperation operation_scope(
-          operation_state, "input_trigger", "triggering mapped input " + *input_id);
-      for (const InputMapping& mapping : mappings) {
-        ActionExecutionResult result = ExecuteNormalizedAction(
-            mapping.action, bridge, live_view_session, [](const BridgeDiagnostic& diagnostic) {
-              PrintLiveDiagnostic(diagnostic);
-            });
-        RememberCaptureState(capture_state, capture_mutex, result.capture_result);
-        PrintInputActionResult(mapping, result);
-        results.push_back(std::move(result));
-      }
-    }
-
-    const bool ok = std::all_of(results.begin(), results.end(), [](const ActionExecutionResult& result) {
-      return result.ok;
-    });
-    const std::string body = TriggerInputJson(*input_id, mappings, results);
-    if (ok) {
+    const std::string body = TriggerInputJson(*input_id, result.mappings, result.results);
+    const int status_code = TriggerInputResponseStatusCode(result);
+    if (status_code == 200) {
       return JsonResponse(200, "OK", body);
     }
-
-    const bool conflict = std::any_of(results.begin(), results.end(), [](const ActionExecutionResult& result) {
-      return IsConflictStatus(result.status);
-    });
-    if (conflict) {
+    if (status_code == 409) {
       return JsonResponse(409, "Conflict", body);
     }
 
@@ -1316,11 +1306,15 @@ int CameraApiServer::serve(const ApiServerOptions& options) const {
   std::mutex action_mutex;
   std::mutex request_queue_mutex;
   std::mutex client_threads_mutex;
+  std::mutex native_input_queue_mutex;
+  std::mutex native_input_throttle_mutex;
   std::condition_variable request_queue_condition;
   std::deque<std::shared_ptr<PendingRequest>> request_queue;
+  std::deque<NativeInputEvent> native_input_queue;
   std::vector<std::thread> client_threads;
   std::atomic<bool> accept_loop_failed {false};
-  std::thread stdin_input_thread;
+  std::unique_ptr<NativeInputListener> native_input_listener;
+  NativeInputThrottleState native_input_throttle_state;
 
   std::cout << "camera-bridge: serving local API on http://" << options.host << ':' << options.port << '\n';
   std::cout << "camera-bridge: default capture directory " << options.default_output_directory << '\n';
@@ -1329,11 +1323,54 @@ int CameraApiServer::serve(const ApiServerOptions& options) const {
   std::cout << "camera-bridge: sdk keepalive status " << sdk_result.status << '\n';
   std::cout << "camera-bridge: sdk keepalive detail " << sdk_result.detail << '\n';
 
-  if (options.enable_stdin_input) {
-    stdin_input_thread = std::thread([&]() {
-      RunStdinInputLoop(
-          options, bridge_, live_view_session, capture_state, operation_state, capture_mutex, action_mutex);
-    });
+  if (options.native_input_source != NativeInputSource::Disabled) {
+    std::cout << "camera-bridge: requested native input source "
+              << DescribeNativeInputSource(options.native_input_source) << '\n';
+    native_input_listener = CreateNativeInputListener(
+        options.native_input_source,
+        [&](NativeInputEvent event) {
+          constexpr std::uint64_t kNativeInputCooldownMs = 2500;
+          const std::uint64_t now_ms = CurrentUnixTimeMs();
+          {
+            std::lock_guard<std::mutex> throttle_lock(native_input_throttle_mutex);
+            if (ShouldThrottleNativeInput(native_input_throttle_state,
+                                          event.input_id,
+                                          now_ms,
+                                          kNativeInputCooldownMs)) {
+              std::cout << "camera-bridge: dropping native input " << event.input_id
+                        << ": cooldown is active\n";
+              return;
+            }
+          }
+
+          std::lock_guard<std::mutex> lock(native_input_queue_mutex);
+          if (!native_input_queue.empty()) {
+            std::cout << "camera-bridge: dropping native input " << event.input_id
+                      << ": another native input is already queued\n";
+            return;
+          }
+          if (IsBridgeOperationActive(operation_state)) {
+            std::cout << "camera-bridge: dropping native input " << event.input_id
+                      << ": bridge is busy\n";
+            return;
+          }
+          native_input_queue.push_back(std::move(event));
+        },
+        [](std::string line) {
+          std::cout << line << '\n';
+        });
+    if (native_input_listener == nullptr) {
+      std::cerr << "camera-bridge: failed to create native input listener\n";
+      return 1;
+    }
+
+    std::string error_detail;
+    if (!native_input_listener->start(error_detail)) {
+      std::cerr << "camera-bridge: failed to start native input source "
+                << DescribeNativeInputSource(options.native_input_source)
+                << ": " << error_detail << '\n';
+      return 1;
+    }
   }
 
   std::thread accept_thread([&]() {
@@ -1432,25 +1469,48 @@ int CameraApiServer::serve(const ApiServerOptions& options) const {
 
     PumpHostEvents(0.02);
 
-    if (pending_request == nullptr) {
+    if (pending_request != nullptr) {
+      HttpResponse response = HandleRequest(
+          pending_request->request,
+          options,
+          bridge_,
+          live_view_session,
+          capture_state,
+          operation_state,
+          capture_mutex,
+          action_mutex);
+      {
+        std::lock_guard<std::mutex> lock(pending_request->mutex);
+        pending_request->response = std::move(response);
+        pending_request->completed = true;
+      }
+      pending_request->condition.notify_one();
       continue;
     }
 
-    HttpResponse response = HandleRequest(
-        pending_request->request,
-        options,
-        bridge_,
-        live_view_session,
-        capture_state,
-        operation_state,
-        capture_mutex,
-        action_mutex);
+    NativeInputEvent native_input_event;
+    bool has_native_input_event = false;
     {
-      std::lock_guard<std::mutex> lock(pending_request->mutex);
-      pending_request->response = std::move(response);
-      pending_request->completed = true;
+      std::lock_guard<std::mutex> lock(native_input_queue_mutex);
+      if (!native_input_queue.empty()) {
+        native_input_event = std::move(native_input_queue.front());
+        native_input_queue.pop_front();
+        has_native_input_event = true;
+      }
     }
-    pending_request->condition.notify_one();
+
+    if (!has_native_input_event) {
+      continue;
+    }
+
+    HandleNativeInputEvent(native_input_event,
+                           options,
+                           bridge_,
+                           live_view_session,
+                           capture_state,
+                           operation_state,
+                           capture_mutex,
+                           action_mutex);
   }
 
   request_queue_condition.notify_all();
@@ -1465,8 +1525,8 @@ int CameraApiServer::serve(const ApiServerOptions& options) const {
       }
     }
   }
-  if (stdin_input_thread.joinable()) {
-    stdin_input_thread.join();
+  if (native_input_listener != nullptr) {
+    native_input_listener->stop();
   }
 
   std::cout << "camera-bridge: stopping local API server\n";

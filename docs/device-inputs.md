@@ -17,13 +17,14 @@ Raw device event
 
 Examples:
 
-- keyboard spacebar -> `KEY_SPACE` -> `CAPTURE`
+- keyboard backtick -> `KEY_BACKTICK` -> `CAPTURE`
+- keyboard equals -> `KEY_EQUALS` -> `FOCUS`
 - BLE HID button 1 -> `HID_BUTTON_1` -> `FOCUS`
 - Flipper Zero OK button -> `FLIPPER_OK` -> `CAPTURE`
 
 ## Mapping Contract
 
-Phase 4 stores mappings in [config/input-mappings.json](/Users/goose/Documents/Playground/das_booth/config/input-mappings.json).
+The current runtime stores mappings in [config/input-mappings.json](/Users/goose/Documents/Playground/das_booth/config/input-mappings.json).
 
 The mapping file is still intentionally small, but the action payload is now structured.
 
@@ -34,9 +35,9 @@ Current schema:
   "version": 2,
   "mappings": [
     {
-      "id": "stdin-space-capture",
-      "input": "KEY_SPACE",
-      "source": "stdin-keyboard",
+      "id": "hid-backtick-capture",
+      "input": "KEY_BACKTICK",
+      "source": "hid-keyboard",
       "enabled": true,
       "action": {
         "type": "CAPTURE",
@@ -76,16 +77,16 @@ Initial action namespace:
 
 `COUNTDOWN_START` is reserved in the schema but not implemented in the bridge yet.
 
-## Phase 4 Input Source
+## Current Native Input Source
 
-The first end-to-end input source is the macOS app-host `serve` runtime with `--stdin-input`.
+The current native input source is the macOS app-host `serve` runtime with `--hid-input`.
 
 That source currently normalizes:
-- terminal spacebar -> `KEY_SPACE`
-- terminal return -> `KEY_ENTER`
+- HID keyboard backtick -> `KEY_BACKTICK`
+- HID keyboard equals -> `KEY_EQUALS`
 
 This is deliberately boring:
 - no browser-specific input path
 - no Accessibility permission dependency
 - no Flipper-specific bridge code
-- fully testable against the real M50 from the terminal
+- proven on both the local keyboard and Flipper Zero Bluetooth HID keyboard mode before broader remote claims
