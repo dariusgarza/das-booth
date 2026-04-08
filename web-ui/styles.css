@@ -214,20 +214,72 @@ button.ghost:hover {
   margin-bottom: 16px;
 }
 
-.keyboard-strip {
+.trigger-meta-strip {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   margin: 4px 0 8px;
 }
 
-.keyboard-meta {
+.trigger-meta-value {
   min-height: 40px;
   display: flex;
   align-items: center;
   margin: 0;
   color: var(--muted);
   line-height: 1.4;
+}
+
+.trigger-card-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.trigger-card {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+  border-radius: 18px;
+  border: 1px solid rgba(73, 44, 24, 0.1);
+  background: rgba(255, 255, 255, 0.52);
+}
+
+.trigger-card-title,
+.trigger-card-copy,
+.trigger-card-meta,
+.empty-state {
+  margin: 0;
+}
+
+.trigger-card-title {
+  font-family: "SFMono-Regular", "Menlo", "Consolas", monospace;
+  font-size: 1rem;
+  color: var(--text);
+}
+
+.trigger-card-copy {
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.trigger-card-meta,
+.empty-state {
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.empty-state {
+  padding: 16px;
+  border-radius: 18px;
+  border: 1px dashed rgba(73, 44, 24, 0.14);
+  background: rgba(255, 255, 255, 0.34);
+}
+
+.table-state {
+  font-family: "Avenir Next", "Segoe UI", "Helvetica Neue", sans-serif;
+  font-size: 0.82rem;
+  font-weight: 600;
 }
 
 .label {
@@ -377,7 +429,7 @@ td {
   }
 
   .status-strip,
-  .keyboard-strip {
+  .trigger-meta-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -392,7 +444,7 @@ td {
 
 @media (max-width: 640px) {
   .status-strip,
-  .keyboard-strip {
+  .trigger-meta-strip {
     grid-template-columns: 1fr;
   }
 }

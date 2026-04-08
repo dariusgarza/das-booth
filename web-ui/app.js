@@ -1,7 +1,6 @@
 const DEFAULT_API_BASE = "http://127.0.0.1:8787";
 const API_BASE_STORAGE_KEY = "das_booth_api_base";
 const DEFAULT_DISCOVERY_SECONDS = 10;
-const KEYBOARD_TRIGGER_COOLDOWN_MS = 1200;
 
 const state = {
   apiBase: localStorage.getItem(API_BASE_STORAGE_KEY) || DEFAULT_API_BASE,
@@ -12,8 +11,6 @@ const state = {
   previewRequestInFlight: false,
   previewAbortController: null,
   previewObjectUrl: null,
-  keyboardTriggerBusy: false,
-  keyboardCooldownUntil: 0,
   lastTriggeredInput: "",
   timers: {
     camera: null,
@@ -58,11 +55,9 @@ const elements = {
   inputTriggerForm: document.querySelector("#input-trigger-form"),
   inputTriggerId: document.querySelector("#input-trigger-id"),
   triggerInputButton: document.querySelector("#trigger-input-button"),
-  triggerSpaceButton: document.querySelector("#trigger-space-button"),
-  triggerEnterButton: document.querySelector("#trigger-enter-button"),
-  keyboardArmedStatus: document.querySelector("#keyboard-armed-status"),
+  activeMappingCount: document.querySelector("#active-mapping-count"),
   lastTriggeredInput: document.querySelector("#last-triggered-input"),
-  keyboardTriggerHint: document.querySelector("#keyboard-trigger-hint"),
+  activeTriggerList: document.querySelector("#active-trigger-list"),
   previewCaption: document.querySelector("#preview-caption"),
   previewImage: document.querySelector("#preview-image"),
   previewPlaceholder: document.querySelector("#preview-placeholder"),
@@ -108,6 +103,15 @@ function ensureSentence(text) {
     return "";
   }
   return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }
 
 function describeRecoveryAction(action) {
@@ -266,6 +270,71 @@ function describeMappingAction(action) {
   return type;
 }
 
+function enabledMappingsFromList(mappings) {
+  return Array.isArray(mappings) ? mappings.filter((mapping) => mapping?.enabled !== false) : [];
+}
+
+function renderActiveTriggerList(mappings) {
+  const enabledMappings = enabledMappingsFromList(mappings);
+  const countLabel = enabledMappings.length === 1 ? "1 active" : `${enabledMappings.length} active`;
+  setStatusPill(elements.activeMappingCount, enabledMappings.length ? countLabel : "None", enabledMappings.length ? "ok" : "idle");
+
+  if (!enabledMappings.length) {
+    elements.activeTriggerList.innerHTML =
+      '<p class="empty-state">No enabled mappings are currently available from the bridge.</p>';
+    return;
+  }
+
+  elements.activeTriggerList.innerHTML = enabledMappings
+    .map((mapping) => {
+      const inputId = mapping.input || "";
+      const actionSummary = describeMappingAction(mapping.action);
+      const source = mapping.source || "-";
+      return `
+        <article class="trigger-card">
+          <p class="label">Input</p>
+          <p class="trigger-card-title">${escapeHtml(inputId || "-")}</p>
+          <p class="trigger-card-copy">${escapeHtml(actionSummary)}</p>
+          <p class="trigger-card-meta">Source: ${escapeHtml(source)}</p>
+          <button type="button" class="ghost" data-trigger-input="${escapeHtml(inputId)}">Test ${escapeHtml(inputId || "input")}</button>
+        </article>
+      `;
+    })
+    .join("");
+}
+
+function renderMappingsTable(mappings) {
+  if (!Array.isArray(mappings) || !mappings.length) {
+    elements.mappingsBody.innerHTML = '<tr><td colspan="4">No mappings configured.</td></tr>';
+    return;
+  }
+
+  elements.mappingsBody.innerHTML = mappings
+    .map((mapping) => {
+      const inputId = mapping.input || "-";
+      const actionSummary = describeMappingAction(mapping.action);
+      const source = mapping.source || "-";
+      const stateLabel = mapping.enabled === false ? "Disabled" : "Enabled";
+      return `
+        <tr>
+          <td>${escapeHtml(inputId)}</td>
+          <td>${escapeHtml(actionSummary)}</td>
+          <td>${escapeHtml(source)}</td>
+          <td class="table-state">${escapeHtml(stateLabel)}</td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+function syncInputTriggerField(mappings) {
+  const firstEnabledInput = enabledMappingsFromList(mappings)[0]?.input || "";
+  elements.inputTriggerId.placeholder = firstEnabledInput || "KEY_BACKTICK";
+  if (!elements.inputTriggerId.value.trim() && firstEnabledInput) {
+    elements.inputTriggerId.value = firstEnabledInput;
+  }
+}
+
 function updateLiveViewControls(recoveryAction = "") {
   state.liveViewRecoveryAction = recoveryAction || "";
   elements.startLiveViewButton.textContent =
@@ -299,39 +368,6 @@ function setLiveViewActive(active, options = {}) {
 
 function setBusy(button, busy) {
   button.disabled = busy;
-}
-
-function updateKeyboardStatus() {
-  const hasPageFocus = document.hasFocus();
-  const editableFocused = isEditableElement(document.activeElement);
-  const coolingDown = Date.now() < state.keyboardCooldownUntil;
-
-  if (!hasPageFocus) {
-    setStatusPill(elements.keyboardArmedStatus, "Inactive", "idle");
-    elements.keyboardTriggerHint.textContent = "Click the browser window to re-arm keyboard triggers.";
-    return;
-  }
-
-  if (editableFocused) {
-    setStatusPill(elements.keyboardArmedStatus, "Typing", "idle");
-    elements.keyboardTriggerHint.textContent = "Leave text fields to arm Space and Enter triggers.";
-    return;
-  }
-
-  if (state.keyboardTriggerBusy) {
-    setStatusPill(elements.keyboardArmedStatus, "Triggering", "warn");
-    elements.keyboardTriggerHint.textContent = "Waiting for the bridge to finish the current mapped action.";
-    return;
-  }
-
-  if (coolingDown) {
-    setStatusPill(elements.keyboardArmedStatus, "Cooldown", "warn");
-    elements.keyboardTriggerHint.textContent = "Short cooldown is active to avoid duplicate shots.";
-    return;
-  }
-
-  setStatusPill(elements.keyboardArmedStatus, "Armed", "ok");
-  elements.keyboardTriggerHint.textContent = "Press Space for capture or Enter for focus.";
 }
 
 async function runButtonAction(button, action) {
@@ -606,27 +642,16 @@ async function refreshMappings() {
       return;
     }
     const mappings = payload?.mappings || [];
-    if (!mappings.length) {
-      elements.mappingsBody.innerHTML = '<tr><td colspan="3">No mappings configured.</td></tr>';
-      return;
-    }
-
-    elements.mappingsBody.innerHTML = mappings
-      .map(
-        (mapping) => `
-          <tr>
-            <td>${mapping.input || "-"}</td>
-            <td>${describeMappingAction(mapping.action)}</td>
-            <td>${mapping.source || "-"}</td>
-          </tr>
-        `,
-      )
-      .join("");
+    syncInputTriggerField(mappings);
+    renderActiveTriggerList(mappings);
+    renderMappingsTable(mappings);
   } catch (error) {
     if (isStaleApiContext(context)) {
       return;
     }
-    elements.mappingsBody.innerHTML = `<tr><td colspan="3">${error.message}</td></tr>`;
+    setStatusPill(elements.activeMappingCount, "Error", "warn");
+    elements.activeTriggerList.innerHTML = `<p class="empty-state">${escapeHtml(error.message)}</p>`;
+    elements.mappingsBody.innerHTML = `<tr><td colspan="4">${escapeHtml(error.message)}</td></tr>`;
   } finally {
     state.inFlight.mappings = false;
   }
@@ -707,67 +732,6 @@ async function postInputTrigger(inputId) {
   setLastTriggeredInput(inputId, "sent");
   setActionDetail(formatDetail(payload?.detail || `Triggered mapped input ${inputId}.`, payload?.recoveryAction));
   await Promise.all([refreshLastCapture(), refreshLiveViewStatus(), refreshCamera(), refreshOperationStatus(), refreshMappings()]);
-}
-
-function isEditableElement(element) {
-  if (!element) {
-    return false;
-  }
-
-  if (element instanceof HTMLElement && element.isContentEditable) {
-    return true;
-  }
-
-  const tagName = element.tagName;
-  return tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT";
-}
-
-async function triggerKeyboardMappedInput(inputId) {
-  if (state.keyboardTriggerBusy || Date.now() < state.keyboardCooldownUntil) {
-    updateKeyboardStatus();
-    return;
-  }
-
-  state.keyboardTriggerBusy = true;
-  updateKeyboardStatus();
-  elements.inputTriggerId.value = inputId;
-  try {
-    await postInputTrigger(inputId);
-  } catch (error) {
-    setLastTriggeredInput(inputId, "failed");
-    setActionDetail(`${inputId} trigger failed: ${error.message}`);
-  } finally {
-    state.keyboardTriggerBusy = false;
-    state.keyboardCooldownUntil = Date.now() + KEYBOARD_TRIGGER_COOLDOWN_MS;
-    updateKeyboardStatus();
-    window.setTimeout(updateKeyboardStatus, KEYBOARD_TRIGGER_COOLDOWN_MS + 25);
-  }
-}
-
-function handleDocumentKeydown(event) {
-  if (event.defaultPrevented || event.repeat) {
-    return;
-  }
-  if (event.metaKey || event.ctrlKey || event.altKey) {
-    return;
-  }
-  if (isEditableElement(event.target) || isEditableElement(document.activeElement)) {
-    updateKeyboardStatus();
-    return;
-  }
-
-  const isSpace = event.code === "Space" || event.key === " ";
-  if (isSpace) {
-    event.preventDefault();
-    triggerKeyboardMappedInput("KEY_SPACE");
-    return;
-  }
-
-  const isEnter = event.code === "Enter" || event.code === "NumpadEnter" || event.key === "Enter";
-  if (isEnter) {
-    event.preventDefault();
-    triggerKeyboardMappedInput("KEY_ENTER");
-  }
 }
 
 async function startLiveView() {
@@ -854,9 +818,12 @@ function applyApiBase(value) {
   setPreviewMessage("Live view inactive.", "Start live view to request EVF frames from the bridge.");
   setLastCaptureVisibility(false);
   resetStatusSurface();
+  setStatusPill(elements.activeMappingCount, "Loading", "idle");
+  elements.activeTriggerList.innerHTML = '<p class="empty-state">Loading active mappings…</p>';
+  elements.mappingsBody.innerHTML = '<tr><td colspan="4">Loading mappings…</td></tr>';
+  setLastTriggeredInput("");
   refreshAll();
   installTimers();
-  updateKeyboardStatus();
 }
 
 async function probeApiBase(base) {
@@ -921,29 +888,25 @@ elements.inputTriggerForm.addEventListener("submit", (event) => {
   );
 });
 
-elements.triggerSpaceButton.addEventListener("click", () => {
-  elements.inputTriggerId.value = "KEY_SPACE";
-  runButtonAction(elements.triggerSpaceButton, () => postInputTrigger("KEY_SPACE")).catch((error) => {
-    setActionDetail(`KEY_SPACE trigger failed: ${error.message}`);
-  });
-});
+elements.activeTriggerList.addEventListener("click", (event) => {
+  if (!(event.target instanceof Element)) {
+    return;
+  }
 
-elements.triggerEnterButton.addEventListener("click", () => {
-  elements.inputTriggerId.value = "KEY_ENTER";
-  runButtonAction(elements.triggerEnterButton, () => postInputTrigger("KEY_ENTER")).catch((error) => {
-    setActionDetail(`KEY_ENTER trigger failed: ${error.message}`);
-  });
-});
+  const button = event.target.closest("button[data-trigger-input]");
+  if (!(button instanceof HTMLButtonElement)) {
+    return;
+  }
 
-window.addEventListener("keydown", handleDocumentKeydown, { capture: true });
-window.addEventListener("focus", updateKeyboardStatus);
-window.addEventListener("blur", updateKeyboardStatus);
-document.addEventListener("focusin", updateKeyboardStatus);
-document.addEventListener("focusout", () => {
-  window.setTimeout(updateKeyboardStatus, 0);
-});
-document.addEventListener("pointerdown", () => {
-  window.setTimeout(updateKeyboardStatus, 0);
+  const inputId = button.dataset.triggerInput || "";
+  if (!inputId) {
+    return;
+  }
+
+  elements.inputTriggerId.value = inputId;
+  runButtonAction(button, () => postInputTrigger(inputId)).catch((error) => {
+    setActionDetail(`${inputId} trigger failed: ${error.message}`);
+  });
 });
 
 elements.startLiveViewButton.addEventListener("click", () => {

@@ -12,13 +12,13 @@ Minimal tethered camera control prototype for a Canon M50.
 
 This repository is intentionally scoped as a control-system MVP, not a polished photobooth app. The hard problem is local camera control over USB through Canon EDSDK while keeping the host app flexible enough to map arbitrary external inputs to generic actions.
 
-Current phase: `Phase 7 planning`
+Current phase: `Phase 8 planning`
 
 Phase 5 status: `complete on the local Canon EOS M50 setup`
 
 Phase 6 status: `complete on the local Canon EOS M50 setup`
 
-Phase 7 target: `operator-facing cleanup so the browser surface matches the verified HID runtime`
+Phase 7 status: `complete in repo; browser surface now reflects bridge-served input mappings`
 
 Last completed hardware-verified phase: `Phase 6 complete on the local Canon EOS M50 setup`
 
@@ -174,7 +174,7 @@ Current implemented API surface:
 
 2. Open [web-ui/index.html](/Users/goose/Documents/Playground/das_booth/web-ui/index.html) in a browser.
 
-The UI defaults to `http://127.0.0.1:8787`, polls bridge state, loads input mappings from bridge-served config, and can display the last capture when the saved file is a browser-supported image format. The live preview path now fetches EVF frames through `fetch` so reset-aware JSON failures can surface operator hints such as restart or retry guidance instead of collapsing to a broken image. The browser now also shows the active bridge target and current bridge operation state so switching between local servers is explicit instead of inferred.
+The UI defaults to `http://127.0.0.1:8787`, polls bridge state, loads input mappings from bridge-served config, shows the active mapped inputs the bridge currently serves, and keeps browser trigger testing on explicit `/input/trigger` requests instead of browser-owned hotkeys. It can also display the last capture when the saved file is a browser-supported image format. The live preview path now fetches EVF frames through `fetch` so reset-aware JSON failures can surface operator hints such as restart or retry guidance instead of collapsing to a broken image. The browser now also shows the active bridge target and current bridge operation state so switching between local servers is explicit instead of inferred.
 
 ## Key Docs
 
@@ -190,6 +190,7 @@ The UI defaults to `http://127.0.0.1:8787`, polls bridge state, loads input mapp
 - [Phase 6 Plan](/Users/goose/Documents/Playground/das_booth/docs/phase-6-plan.md)
 - [Phase 6 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-6-findings.md)
 - [Phase 7 Plan](/Users/goose/Documents/Playground/das_booth/docs/phase-7-plan.md)
+- [Phase 7 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-7-findings.md)
 - [Camera Bridge README](/Users/goose/Documents/Playground/das_booth/camera-bridge/README.md)
 
 ## Honest Constraints

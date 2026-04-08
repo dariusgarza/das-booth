@@ -9,7 +9,7 @@
   <body>
     <main class="shell">
       <section class="hero panel">
-        <p class="eyebrow">Phase 5 / local control</p>
+        <p class="eyebrow">Phase 7 / operator surface</p>
         <div class="hero-header">
           <div>
             <h1>das_booth control surface</h1>
@@ -113,24 +113,23 @@
             </label>
           </form>
           <form class="capture-form input-trigger-form" id="input-trigger-form">
-            <label for="input-trigger-id">Test mapped input ID</label>
+            <label for="input-trigger-id">Trigger mapped input ID</label>
             <p class="mini-copy">
-              Press <code>Space</code> or <code>Enter</code> in the page to trigger the same mapped actions,
-              as long as you are not typing in a form field.
+              Browser diagnostics go through <code>/input/trigger</code>. Physical HID listeners stay
+              in the app host and the bridge remains the source of truth for active mappings.
             </p>
-            <div class="keyboard-strip">
+            <div class="trigger-meta-strip">
               <div>
-                <p class="label">Keyboard</p>
-                <p class="status-pill idle" id="keyboard-armed-status">Waiting</p>
+                <p class="label">Active mappings</p>
+                <p class="status-pill idle" id="active-mapping-count">Loading</p>
               </div>
               <div>
-                <p class="label">Last key</p>
-                <p class="keyboard-meta" id="last-triggered-input">None yet</p>
+                <p class="label">Last tested input</p>
+                <p class="trigger-meta-value" id="last-triggered-input">None yet</p>
               </div>
-              <div>
-                <p class="label">Hint</p>
-                <p class="keyboard-meta" id="keyboard-trigger-hint">Click the page background to arm keyboard triggers.</p>
-              </div>
+            </div>
+            <div class="trigger-card-list" id="active-trigger-list">
+              <p class="empty-state">Loading active mappings…</p>
             </div>
             <div class="api-row">
               <input
@@ -138,13 +137,10 @@
                 name="input-trigger-id"
                 type="text"
                 spellcheck="false"
-                value="KEY_SPACE"
+                value=""
+                placeholder="KEY_BACKTICK"
               />
               <button id="trigger-input-button" type="submit" class="ghost">Trigger input</button>
-            </div>
-            <div class="button-row">
-              <button id="trigger-space-button" type="button" class="ghost">Test KEY_SPACE</button>
-              <button id="trigger-enter-button" type="button" class="ghost">Test KEY_ENTER</button>
             </div>
           </form>
         </article>
@@ -197,11 +193,12 @@
                   <th>Input</th>
                   <th>Action</th>
                   <th>Source</th>
+                  <th>State</th>
                 </tr>
               </thead>
               <tbody id="mappings-body">
                 <tr>
-                  <td colspan="3">Loading mappings…</td>
+                  <td colspan="4">Loading mappings…</td>
                 </tr>
               </tbody>
             </table>
@@ -210,6 +207,6 @@
       </section>
     </main>
 
-    <script src="./app.js?v=phase5-ui-bridge-target-3"></script>
+    <script src="./app.js?v=phase7-input-mappings-1"></script>
   </body>
 </html>
