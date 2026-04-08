@@ -10,7 +10,7 @@ This phase proved that normalized input mappings are now a real runtime path rat
 
 ### Normalized action execution is real
 
-The bridge now loads structured input mappings from [config/input-mappings.json](/Users/goose/Documents/Playground/das_booth/config/input-mappings.json) and executes mapped actions in native code.
+The bridge now loads structured input mappings from [config/input-mappings.json](../config/input-mappings.json) and executes mapped actions in native code.
 
 That means the runtime path is now:
 

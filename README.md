@@ -111,7 +111,7 @@ The target architecture is:
 ## Native Quick Start
 
 1. Install Canon EDSDK locally. The SDK is not committed to this repo.
-2. Copy the SDK headers and libraries into the layout documented in [docs/edsdk-notes.md](/Users/goose/Documents/Playground/das_booth/docs/edsdk-notes.md).
+2. Copy the SDK headers and libraries into the layout documented in [docs/edsdk-notes.md](docs/edsdk-notes.md).
 3. Configure and build:
 
 ```bash
@@ -172,26 +172,26 @@ Current implemented API surface:
 ./build/camera-bridge/camera-bridge-app.app/Contents/MacOS/camera-bridge-app serve --port 8787
 ```
 
-2. Open [web-ui/index.html](/Users/goose/Documents/Playground/das_booth/web-ui/index.html) in a browser.
+2. Open [web-ui/index.html](web-ui/index.html) in a browser.
 
 The UI defaults to `http://127.0.0.1:8787`, polls bridge state, loads input mappings from bridge-served config, shows the active mapped inputs the bridge currently serves, and keeps browser trigger testing on explicit `/input/trigger` requests instead of browser-owned hotkeys. It can also display the last capture when the saved file is a browser-supported image format. The live preview path now fetches EVF frames through `fetch` so reset-aware JSON failures can surface operator hints such as restart or retry guidance instead of collapsing to a broken image. The browser now also shows the active bridge target and current bridge operation state so switching between local servers is explicit instead of inferred.
 
 ## Key Docs
 
-- [Product Brief](/Users/goose/Documents/Playground/das_booth/docs/product-brief.md)
-- [Architecture](/Users/goose/Documents/Playground/das_booth/docs/architecture.md)
-- [Device Inputs](/Users/goose/Documents/Playground/das_booth/docs/device-inputs.md)
-- [EDSDK Notes](/Users/goose/Documents/Playground/das_booth/docs/edsdk-notes.md)
-- [Phase 2 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-2-findings.md)
-- [Phase 3 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-3-findings.md)
-- [Phase 4 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-4-findings.md)
-- [Phase 5 Plan](/Users/goose/Documents/Playground/das_booth/docs/phase-5-plan.md)
-- [Phase 5 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-5-findings.md)
-- [Phase 6 Plan](/Users/goose/Documents/Playground/das_booth/docs/phase-6-plan.md)
-- [Phase 6 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-6-findings.md)
-- [Phase 7 Plan](/Users/goose/Documents/Playground/das_booth/docs/phase-7-plan.md)
-- [Phase 7 Findings](/Users/goose/Documents/Playground/das_booth/docs/phase-7-findings.md)
-- [Camera Bridge README](/Users/goose/Documents/Playground/das_booth/camera-bridge/README.md)
+- [Product Brief](docs/product-brief.md)
+- [Architecture](docs/architecture.md)
+- [Device Inputs](docs/device-inputs.md)
+- [EDSDK Notes](docs/edsdk-notes.md)
+- [Phase 2 Findings](docs/phase-2-findings.md)
+- [Phase 3 Findings](docs/phase-3-findings.md)
+- [Phase 4 Findings](docs/phase-4-findings.md)
+- [Phase 5 Plan](docs/phase-5-plan.md)
+- [Phase 5 Findings](docs/phase-5-findings.md)
+- [Phase 6 Plan](docs/phase-6-plan.md)
+- [Phase 6 Findings](docs/phase-6-findings.md)
+- [Phase 7 Plan](docs/phase-7-plan.md)
+- [Phase 7 Findings](docs/phase-7-findings.md)
+- [Camera Bridge README](camera-bridge/README.md)
 
 ## Honest Constraints
 

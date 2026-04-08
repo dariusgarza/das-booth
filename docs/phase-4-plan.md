@@ -49,7 +49,7 @@ Current normalized keys for this source:
 
 ## Normalized Action Schema
 
-Mappings live in [config/input-mappings.json](/Users/goose/Documents/Playground/das_booth/config/input-mappings.json).
+Mappings live in [config/input-mappings.json](../config/input-mappings.json).
 
 Schema shape:
 

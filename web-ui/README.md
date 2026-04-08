@@ -18,7 +18,7 @@ Current responsibilities:
 ./build/camera-bridge/camera-bridge-app.app/Contents/MacOS/camera-bridge-app serve --port 8787
 ```
 
-2. Open [index.html](/Users/goose/Documents/Playground/das_booth/web-ui/index.html) in a browser.
+2. Open [index.html](index.html) in a browser.
 
 The UI defaults to `http://127.0.0.1:8787` and stores overrides in local browser storage.
 

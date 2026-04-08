@@ -24,7 +24,7 @@ Examples:
 
 ## Mapping Contract
 
-The current runtime stores mappings in [config/input-mappings.json](/Users/goose/Documents/Playground/das_booth/config/input-mappings.json).
+The current runtime stores mappings in [config/input-mappings.json](../config/input-mappings.json).
 
 The mapping file is still intentionally small, but the action payload is now structured.
 

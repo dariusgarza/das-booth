@@ -14,7 +14,7 @@ Phase 1 build/setup work is complete on the local macOS machine:
 - `cmake` is installed and working
 - Canon headers and `EDSDK.framework` are wired into `camera-bridge/vendor/edsdk`
 - the native bridge binary builds successfully at:
-  - [build/camera-bridge/camera-bridge](/Users/goose/Documents/Playground/das_booth/build/camera-bridge/camera-bridge)
+  - [build/camera-bridge/camera-bridge](../build/camera-bridge/camera-bridge)
 
 ### USB detection
 

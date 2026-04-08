@@ -244,7 +244,7 @@ saved path: /tmp/das-booth-captures/IMG_0001.CR3
 
 ## Source Layout
 
-- [src/main.cpp](/Users/goose/Documents/Playground/das_booth/camera-bridge/src/main.cpp)
-- [src/main_macos.mm](/Users/goose/Documents/Playground/das_booth/camera-bridge/src/main_macos.mm)
-- [src/edsdk_bridge.cpp](/Users/goose/Documents/Playground/das_booth/camera-bridge/src/edsdk_bridge.cpp)
-- [include/edsdk_bridge.hpp](/Users/goose/Documents/Playground/das_booth/camera-bridge/include/edsdk_bridge.hpp)
+- [src/main.cpp](src/main.cpp)
+- [src/main_macos.mm](src/main_macos.mm)
+- [src/edsdk_bridge.cpp](src/edsdk_bridge.cpp)
+- [include/edsdk_bridge.hpp](include/edsdk_bridge.hpp)
