@@ -72,6 +72,7 @@ Retain the existing Phase 7 control/diagnostic interface (camera connection, liv
 - **P0:** reliable single-shot guest flow, remote navigation, welcome/menu, countdown and capture feedback, review/reset, durable local storage, operator access.
 - **P1:** four-shot session and composite strip.
 - **P2 (nice-to-have):** View all photos, a fullscreen gallery navigable with left/right. Defer if it threatens capture reliability or the deadline.
+- **P3 (stretch / post-beta):** Optional dedicated das booth companion app running on the Flipper Zero itself, with a small monochrome screen that reflects booth state and uses its physical directional pad, OK and Back. Possible views: connected/ready, focused session choice, initial countdown, shot progress, review/continue, and connection loss or error. The host remains the authoritative session controller; the Flipper display reflects host-confirmed state rather than maintaining an independent capture sequence. Investigate a suitable bidirectional transport and whether it can coexist with the verified Bluetooth HID path; do not assume HID alone can receive application state. Preserve ordinary HID remote support for the Flipper and other compatible remotes, including as a fallback. This is explicitly not necessary for NYE or for P0–P2; scope it separately after the core booth is reliable.
 
 ## Suggested implementation and acceptance checks
 
