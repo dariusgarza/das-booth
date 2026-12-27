@@ -1,0 +1,75 @@
+# Phase 8 Plan — NYE beta
+
+Updated 2026-12-27. Target: a usable booth for December 31, 2026. Product decisions from the Photobooth project discussion; implementation and hardware validation are still pending.
+
+## Start here
+
+- Restore the existing Phase 7 build on the Mac before changing functionality. Locate the local repo, existing build and proprietary Canon EDSDK installation; reuse them where possible.
+- Connect the Canon EOS M50 over USB and launch the signed non-sandbox macOS app host with `serve --port 8787 --hid-input`. Open `web-ui/index.html`.
+- Verify clean live preview, autofocus attempt, full-resolution host-save capture, and Flipper Zero Bluetooth HID triggering. Phase 6 was hardware verified; Phase 7 was operator-surface cleanup. Do not treat old verification as proof that the current Mac setup still works.
+- Preserve the camera bridge and verified native input ownership. Do not rewrite the camera integration or introduce brand-specific remote logic unnecessarily. Keep the existing Phase 7 diagnostics available as operator mode.
+
+## Product direction
+
+A remote-first photobooth, closer to a TV/controller interface and a photographic installation than a touchscreen kiosk. Guests should never have to approach the computer or use a mouse, touchscreen, or keyboard. The Flipper is the prototype controller, not a dependency for the product. Offline and local-first.
+
+### Visual direction
+
+Fullscreen imagery with almost no application chrome; monochrome, oversized Helvetica-style typography, restrained transitions, strong focus indicators visible from across a room. Photography dominates. Avoid SaaS-style panels, decorative cards, gradients, unnecessary prose, and busy touchscreen layouts. Visual design should be lightweight rather than a prerequisite to development.
+
+## Guest flow
+
+1. **Welcome / attract screen:** after a configurable inactivity timeout (suggested default: 2 minutes), show a minimal welcome message and instruction to press OK to begin.
+2. **Session menu:** two large choices, Single photo and Photo strip (four shots). Left/right or directional navigation changes focus; OK confirms. Do not activate merely on focus. Optional gallery is lower priority.
+3. **Ready / live preview:** display clean live camera preview. OK starts the session. Back returns to the menu.
+4. **Countdown:** large visible initial countdown (suggested default: 5 seconds). Back cancels before shutter action begins.
+5. **Capture:** focus, capture real camera still, and signal actual shutter/capture completion visually (e.g. screen flash). Do not falsely indicate a successful photo before capture is confirmed. Show understandable busy/error state if necessary; allow safe recovery.
+6. **Review:** display the resulting image or composite strip. After review, return to the session menu, where guests can choose either session again. OK may advance early; Back returns to menu. A configurable review timeout (suggested default: 10 seconds) can return automatically. Inactivity returns to welcome when idle, not during an active capture/session.
+
+### Four-shot mode
+
+- One visible countdown at the beginning of the session only.
+- Four sequential focus → capture → actual capture feedback cycles, with a short configurable pose-change interval after each successful shot except the last (suggested default: 3 seconds). Resume live preview between shots where supported. Subtle four-dot progress indicator; do not show another big countdown for shots 2–4.
+- Wait for each completed capture and confirmation of saved file before advancing. Keep the active camera session where feasible; Canon session-open latency has been variable. Do not overlap camera operations.
+- Preserve all four original full-resolution files. Generate a separate vertical four-photo strip using the actual captures, then show the strip in review.
+- If a capture fails, do not silently create an incomplete strip or discard originals. Provide a clear recoverable retry/cancel path; test behavior before shipping.
+- Validate single-shot mode first. A reliable single-shot booth is preferable to a buggy four-shot feature.
+
+## Remote navigation
+
+Flipper Zero Bluetooth HID keyboard mode; generic hardware-independent logical events:
+
+| Input | Guest action |
+| --- | --- |
+| Up / Down / Left / Right | Move focus / navigate the active menu; left/right for session selection |
+| OK / Enter | Confirm focused option, begin session, or proceed from review |
+| Back | Return to previous screen or cancel a pre-capture countdown |
+
+No mouse, keyboard or touchscreen required for any guest workflow. Keyboard and other compatible Bluetooth remotes should use the same normalized action path. Verify actual Flipper-emitted key usages/codes and how Back is mapped; do not assume it is Escape or Backspace until tested.
+
+Important: the currently verified native HID mapping is backtick → direct CAPTURE and equals → FOCUS. Extend the existing native input listener and bridge/API event path to support navigation and session initiation without allowing the old direct shutter action to bypass the countdown during booth mode. Keep app-host native HID ownership, bridge camera execution, and a single authoritative booth session controller; avoid double-executing events via both browser and native listeners. Reuse existing busy/recovery handling. Suppress held/repeated OK and rapid inputs during active operations. Actual camera shutter activation must go through the verified bridge, not a simulated browser capture.
+
+## Operator mode
+
+Retain the existing Phase 7 control/diagnostic interface (camera connection, live view, focus, capture, bridge status, mappings). Separate from fullscreen guest view. Provide minimal settings where feasible: inactivity timeout, countdown seconds, shot interval, review duration, event output directory, and remote mappings. Keep defaults configurable/persisted locally; no elaborate settings UI needed.
+
+## Storage and scope
+
+- Local, permanent event folder, not `/tmp/das-booth-captures`. Verify that all capture paths including remote-triggered sessions use the selected directory.
+- Separate original photos from generated strips. Never overwrite or automatically delete originals; use collision-safe filenames.
+- User will distribute photos via Dropbox manually after the party. No Dropbox integration needed.
+- No email collection, QR sharing, printing, accounts, cloud services, subscriptions, internet dependency, or other post-beta sharing features.
+- **P0:** reliable single-shot guest flow, remote navigation, welcome/menu, countdown and capture feedback, review/reset, durable local storage, operator access.
+- **P1:** four-shot session and composite strip.
+- **P2 (nice-to-have):** View all photos, a fullscreen gallery navigable with left/right. Defer if it threatens capture reliability or the deadline.
+
+## Suggested implementation and acceptance checks
+
+1. Revalidate the existing build on the physical Mac; document findings and any blockers.
+2. Define and implement explicit guest session states and normalized remote events; start with single-shot. Test navigation independently with a fake/mock bridge only for UI development, never present mocks as real hardware verification.
+3. Confirm actual physical Flipper navigation, no double-triggering, countdown cancellation, real saved JPEG review, repeat sessions, and welcome timeout.
+4. Add four-shot sequencing and strip output only after step 3 passes. Test repeat sessions, slow capture, interrupted capture, and original-file preservation.
+5. Test camera disconnect/reconnect or known restart recovery, repeated/held buttons, extended operation, and offline use. Confirm that the event folder is durable and files can be opened after restarting the app.
+6. Freeze features by December 30 if possible; reserve December 31 for hardware setup and rehearsal rather than feature development.
+
+No new hardware or software claims are verified by these planning notes. Exact remote mappings, camera session behavior, and timing defaults need practical confirmation. Preserve the repository's existing architecture/constraints and document implementation findings in the repo.
