@@ -21,6 +21,12 @@ Primary visual reference: [Teenage Engineering EP-35 user guide](https://teenage
 
 Suggested palette: Carbon #141414, Paper #F4F2EB, Silver #979797, Signal Orange #FF5C28. Light warm-neutral menus and dark photography views are a proposed direction, not a rigid requirement. Focus should be unmistakable by shape/position and contrast as well as color. Fullscreen imagery with almost no application chrome; photography dominates. Avoid SaaS-style panels, decorative cards, gradients, unnecessary prose, and busy touchscreen layouts. Visual design should be lightweight rather than a prerequisite to development.
 
+### Illustration language
+
+Reference: the instructional diagrams in the [EP-35 guide](https://teenage.engineering/guides/ep-35), particularly the button-control illustrations. Create original, simple industrial-manual-style pictograms: uniform black outlines, flat neutral-gray fills, clean orthographic silhouettes, minimal detail, no dimensional shading, and signal-orange accents that identify the action or active control. A little playful character is welcome; avoid copying the guide's exact icons, illustrations, or panel layouts.
+
+Start with a minimal set of reusable illustrations: generic directional remote with OK highlighted for the welcome screen; single photo and four-frame strip pictograms for the session menu; directional/confirm/back hints where useful. Controls should be clear without depending exclusively on color. Use lightweight local vector assets, consistent stroke weights, and generous whitespace. Prioritize illustrations that communicate actual actions; avoid decorative filler. Keep this small for NYE and do not let illustration work delay reliable camera capture.
+
 ## Guest flow
 
 1. **Welcome / attract screen:** after a configurable inactivity timeout (suggested default: 2 minutes), show a minimal welcome message and instruction to press OK to begin.
