@@ -15,7 +15,11 @@ A remote-first photobooth, closer to a TV/controller interface and a photographi
 
 ### Visual direction
 
-Fullscreen imagery with almost no application chrome; monochrome, oversized Helvetica-style typography, restrained transitions, strong focus indicators visible from across a room. Photography dominates. Avoid SaaS-style panels, decorative cards, gradients, unnecessary prose, and busy touchscreen layouts. Visual design should be lightweight rather than a prerequisite to development.
+Primary visual reference: [Teenage Engineering EP-35 user guide](https://teenage.engineering/guides/ep-35). Interpret the industrial graphic design principles into an original das booth interface, not a replica: disciplined grid, generous whitespace, clear hierarchy by scale, rectangular geometry, restrained transitions, functional orange accents, warm neutral surfaces, and precise linework.
+
+**Typography is a requirement:** use a monospaced typeface as a deliberate part of the design language, especially for countdown numerals, shot counters, remote key hints and machine/status labels. Pair with oversized Helvetica-style sans-serif display typography for guest-facing messages and menu choices. Suggested offline-safe stack: Helvetica Neue, Helvetica, Arial, sans-serif; and SF Mono, Menlo, Monaco, monospace. Font pairing is provisional, not a requirement to use a particular commercial font. Keep labels legible across the room.
+
+Suggested palette: Carbon #141414, Paper #F4F2EB, Silver #979797, Signal Orange #FF5C28. Light warm-neutral menus and dark photography views are a proposed direction, not a rigid requirement. Focus should be unmistakable by shape/position and contrast as well as color. Fullscreen imagery with almost no application chrome; photography dominates. Avoid SaaS-style panels, decorative cards, gradients, unnecessary prose, and busy touchscreen layouts. Visual design should be lightweight rather than a prerequisite to development.
 
 ## Guest flow
 
